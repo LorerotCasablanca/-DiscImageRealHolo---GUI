@@ -1,0 +1,46 @@
+{
+  "about": "Which disc calibration to use for the disc and the burner in the drive. Read by scripts/calibration.ps1 (scripts/burn_wizard.ps1, BURN.cmd) and realholo/calibrations.py (make_cube_hologram.py). calibration: a preset id of dvdgrating/geometry.py or of DiscImageStudio's user presets. mids: codes of the discs (scripts/media_id.ps1). recorders: 'VENDOR PRODUCT' of the burners the calibration was measured or proven with ([] = none in particular). A preferred entry wins for its MID and media regardless of burner; otherwise an entry naming the burner wins, then a disc-probe measurement made with the burner, then the first entry for the disc, then a disc-probe measurement made with another burner. discprobe: folders where disc-probe (HoloStudio3D) may be, relative to this project (DISCPROBE_DIR is tried first). Keep ASCII.",
+  "discprobe": [
+    "../HoloStudio3D-v1.10-Windows/HoloStudio3D-App/disc-probe"
+  ],
+  "calibrations": [
+    {
+      "calibration": "verbatim-dvd-r-azo-43533",
+      "disc": "Verbatim DVD-R AZO",
+      "media": "dvd-r",
+      "mids": [
+        "MCC 03RG20"
+      ],
+      "recorders": [
+        "HL-DT-ST DVDRAM GT50N"
+      ],
+      "preferred": true,
+      "note": "profile of the discs used for the cubes, assumed for this MID; hologram burned at 4x on 2026-11-30 with HL-DT-ST DVDRAM GT50N and seen working (out/cubes/burn-log-20261130-140001)"
+    },
+    {
+      "calibration": "verbatim-dvd-r-azo-43523",
+      "disc": "Verbatim DVD-R AZO",
+      "media": "dvd-r",
+      "mids": [
+        "MCC 03RG20"
+      ],
+      "recorders": [],
+      "note": "DiscImageStudio preset, same numbers as verbatim-dvd-r-azo-43533"
+    },
+    {
+      "calibration": "dis-user-2",
+      "disc": "Verbatim DVD-R AZO",
+      "media": "dvd-r",
+      "mids": [
+        "MCC 03RG20"
+      ],
+      "recorders": [],
+      "note": "user preset measured independently on the same discs: matches verbatim-dvd-r-azo-43533 to within about 0.2 mm"
+    }
+  ],
+  "discs": {
+    "about": "DVD-R MCC 03RG20 is assumed to belong to the pack used for the cubes. The older pack's measurements remain as history and are not selected automatically for this DVD-R. Neither the MID nor the burner identifies the pack or verifies its spiral; check the pack manually.",
+    "Verbatim from this afternoon (cubes / tesseract)": "calibration verbatim-dvd-r-azo-43533, burned with HL-DT-ST DVDRAM GT50N (SK04): seen working (out/cubes)",
+    "Old Verbatim": "Two separately burned discs measured with HL-DT-ST DVD+-RW GT50N (A101): out/window, preset data/discprobe/discprobe-mcc-03rg20-hl-dt-st-dvd-rw-gt50n-20261130-201917.json, sigma 0.59 deg; out/window_vecchio, preset data/discprobe/discprobe-mcc-03rg20-hl-dt-st-dvd-rw-gt50n-20261130-214758.json, sigma 0.36 deg. The fitted maps differ by 2.07 deg peak-to-peak over the measured range after allowing free rotation. Disc variation and systematic measurement errors are not distinguished; a new disc needs an optical check."
+  }
+}

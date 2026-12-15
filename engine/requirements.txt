@@ -1,0 +1,4 @@
+numpy>=1.24
+pillow>=9.0
+cupy-cuda13x>=14.0      # NVIDIA GPU (CUDA 13): field, Viterbi, ECC chain and eye simulation
+mitsuba>=3.9            # only for scene targets (--target *.xml): path tracing on the GPU (variant cuda_ad_rgb)

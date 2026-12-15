@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <UseWPF>true</UseWPF>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+  <ItemGroup>
+    <Using Include="System.IO" />
+    <Using Include="System.Net.Http" />
+    <Compile Include="Program.cs" />
+    <Compile Include="upstream\DiscImageStudio.Cd\**\*.cs;upstream\DiscImageStudio.Core\**\*.cs;upstream\DiscImageStudio.ImageIO\**\*.cs;upstream\DiscImageStudio.Iso\**\*.cs"
+             Exclude="**\obj\**;**\bin\**;**\PortableRasterCodec.cs" />
+  </ItemGroup>
+</Project>

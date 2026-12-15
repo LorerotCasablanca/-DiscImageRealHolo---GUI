@@ -1,0 +1,54 @@
+{
+  "preset": {
+    "id": "discprobe-mcc-03rg20-hl-dt-st-dvd-rw-gt50n-20261130-201917",
+    "displayName": "Old Verbatim - MCC 03RG20 (HL-DT-ST DVD+-RW GT50N, disc-probe 20261130-201917)",
+    "description": "Drive-timing calibration (discprobe); fitted over 25.701-57.253 mm, max angle difference to the measured map 0.001 deg; full-capacity mapping difference 0.001 deg",
+    "totalSectors": 2297888,
+    "innerRadiusMm": 23.994193976461972,
+    "outerRadiusMm": 57.96743134068094,
+    "channelBitLengthNm": 133.3,
+    "pitchLinear": -1.290112746911248e-08,
+    "pitchQuadratic": 2.941126353319742e-08,
+    "pitchCubic": -1.9414638281053823e-08
+  },
+  "fit": {
+    "innerRadiusMm": 23.994193976461972,
+    "outerRadiusMm": 57.96743134068094,
+    "pitchLinear": -1.290112746911248e-08,
+    "pitchQuadratic": 2.941126353319742e-08,
+    "pitchCubic": -1.9414638281053823e-08,
+    "p0_um": 0.7381796747425341,
+    "fit_range_mm": [
+      25.701,
+      57.253
+    ],
+    "full_angle_diff_deg": 0.0012028142332933148,
+    "outside_angle_diff_deg": 0.0012028142332933148,
+    "max_angle_diff_deg": 0.0010572761393617819,
+    "rms_angle_diff_deg": 0.0003337429528474963,
+    "peak_to_peak_angle_diff_deg": 0.001582667159456106
+  },
+  "source": {
+    "geo": "summary.json",
+    "correction": null
+  },
+  "measurement": {
+    "geo": "C:\\DiscImageStudio\\HoloStudio3D-v1.10-Windows\\HoloStudio3D-App\\disc-probe\\src\\results\\geo-D-20261130-201917",
+    "disc": "MCC 03RG20",
+    "drive": "HL-DT-ST DVD+-RW GT50N",
+    "firmware": "A101",
+    "quality": "usable",
+    "sigma_deg": 0.5911699496588781,
+    "residual_rms_deg": 1.065506089937575,
+    "chi2_per_dof": 1.8551377556026905,
+    "measured_span_mm": [
+      25.701,
+      57.253
+    ],
+    "correction": null,
+    "correction_kind": "constant",
+    "pitch_chi2_per_dof": null,
+    "label": "Old Verbatim",
+    "note": "Measured on the disc of the whole-disc window (out/window, burned on 2026-11-30 at 19:45 with HL-DT-ST DVD+-RW GT50N A101), which came out as concentric circles: same code MCC 03RG20 as this afternoon's discs (cubes / tesseract, calibration verbatim-dvd-r-azo-43533), but a different spiral: about 2.4 turns of discrepancy between 25.7 and 54.2 mm. The disc held the hologram, not random data."
+  }
+}

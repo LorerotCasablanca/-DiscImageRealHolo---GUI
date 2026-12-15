@@ -1,0 +1,8 @@
+{
+  "source": "DiscImageStudio 1.5.0, Core/Presets/built-in-disc-presets.json. Manual selection only; no ATIP/recorder pairing claimed.",
+  "cdPresets": [
+    {"id":"cd-80","displayName":"Nominal 80-minute CD (not a measurement)","sectors":359849,"usableSectors":359847,"innerRadiusMm":24.5,"outerRadiusMm":56.8,"linearVelocityMmPerSecond":1200},
+    {"id":"verbatim-azo-43438","displayName":"Verbatim AZO CD-R 43438 (DIS measurement)","sectors":359848,"usableSectors":359846,"innerRadiusMm":24.837775,"outerRadiusMm":58.020875,"linearVelocityMmPerSecond":1200},
+    {"id":"ritek-medical-aqua","displayName":"Ritek Medical Aqua CD-R (DIS measurement)","sectors":359845,"usableSectors":359843,"innerRadiusMm":24.911275,"outerRadiusMm":57.931155,"linearVelocityMmPerSecond":1200}
+  ]
+}
