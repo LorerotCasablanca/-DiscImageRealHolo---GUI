@@ -120,6 +120,9 @@ def test_model_choice_prefers_tested_models_and_flags_old_llama3():
 
 def test_docs_context_picks_pages_in_both_languages_and_stays_in_budget():
     assert "docs/tutorials/lenticular.md" in docs_context.pick_topics("Come funziona la modalità lenticolare?")
+    for question, page in (("oggetto in rilievo", "hologram"), ("GIF e parallasse verticale", "multiview")):
+        prompt = docs_context.system_prompt(question, 'the "Computation" tab')
+        assert f"docs/tutorials/{page}.md" in prompt and len(prompt) <= docs_context.TOTAL_CHARS
     assert docs_context.pick_topics("Where is the sidecar JSON?")[0] == "docs/JOB_FORMAT.md"
     assert docs_context.pick_topics("Qual è il colore del cielo?") == ["docs/tutorials/color.md"]
     prompt = docs_context.system_prompt("job hologram lenticular color 3d model preview", 'the "Computation" tab')

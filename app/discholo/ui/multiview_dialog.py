@@ -5,6 +5,8 @@ from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QDoubleSpin
                                QGroupBox, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton, QSpinBox,
                                QVBoxLayout)
 
+from .widgets import show_tutorial
+
 MAX_VIEWS = 255         # views_worker.MAX_VIEWS = dvdgrating.presets.MAX_FRAMES
 CLEAN_VIEWS = 64        # views_worker.CLEAN_VIEWS
 SCENES = (".xml", ".scene.json")
@@ -119,8 +121,9 @@ class MultiViewDialog(QDialog):
         fv.addRow("From", self.start)
         fv.addRow("To", self.end)
 
-        self.buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        self.buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel | QDialogButtonBox.Help)
         self.buttons.button(QDialogButtonBox.Ok).setText("Make views")
+        self.buttons.helpRequested.connect(lambda: show_tutorial(self, "multiview", "Tutorial: Multi-view"))
         self.buttons.accepted.connect(self.accept)
         self.buttons.rejected.connect(self.reject)
         lay = QVBoxLayout(self)
@@ -158,9 +161,9 @@ class MultiViewDialog(QDialog):
             return
         self.buttons.button(QDialogButtonBox.Ok).setEnabled(ok)
         span = 6.5 * (n - 1) / frames_apart(n)
-        text = (f"The two eyes see frames about {frames_apart(n):.0f} apart; moving the head about {span:.1f} cm plays them "
-                "all. Under white light each eye also sees a few neighbouring frames in other colours, so only "
-                "about 3 to 5 views look truly different; more make the change smoother. ")
+        text = (f"At 12 or 6 o'clock the eyes see frames about {frames_apart(n):.0f} apart. Moving the head about "
+                f"{span:.1f} cm plays the sequence. In white light neighbouring views overlap. More views smooth "
+                "the change, but you may not see each one separately. ")
         if n > CLEAN_VIEWS:
             text += f"Above {CLEAN_VIEWS} views fine lines show from close by. "
         if kind == "3d":

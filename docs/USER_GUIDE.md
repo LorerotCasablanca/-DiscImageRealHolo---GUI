@@ -63,21 +63,19 @@ the current source photos. Missing source files prevent that preview, not burnin
 | Mode | Inputs and output | What the preview predicts |
 |---|---|---|
 | Classic | One picture or an editable layered collage; color becomes luminance. Adjust dithering, brightness and sRGB linearization for the whole design. DVD-R or CD-R. | DIS tone texture on DVD or DIS cooked Mode 1 picture on CD. Dye color and drive performance are not modeled. |
-| Lenticular | Stereo (left then right), two-frame grayscale flip, or a 2-255 frame grayscale sequence. DVD-R only. | DDS model of light reaching each eye, left next to right; turn/tilt are preview angles, not edits to the ISO. |
+| Lenticular | DVD-R: stereo (left first), flip or **Make views...** (2-255 grayscale views from 3D, GIF or video). | DDS simulates both eyes side by side; turn/tilt only change the preview. |
 | Color | 1-6 color frames or a two-image color flip under white light. DVD-R only. | DDS diffracted color at the chosen pose, not the colors of ink on a printed label. Cell size controls spatial sampling. |
 | Hologram | Cube pair, wire drawing, or path-traced 3D scene. DVD-R only; NVIDIA required. | Target views illustrate the intended geometry. **Simulate result** predicts what the eyes see from computed data at the design pose. It is not a photograph or a physical validation. |
 
-For DDS stereo start at 12 o'clock; for a flip start at 3 o'clock. Not every orientation supports every effect.
-DDS checks the actual project and rejects incompatible settings. The input list defines **one** object and mode
-per disc. Arbitrary single-photo depth inference, video decoding and mixed DDS projects are not provided.
+Start DDS stereo or [multi-view](tutorials/multiview.md) at 12 o'clock, flips at 3. DDS rejects incompatible
+orientations. One object and mode per disc; no single-photo depth inference or mixed DDS projects.
 On CD the writer uses 2048-byte cooked Mode 1 sectors, not DVD EFMPlus, raw CD sectors or an audio WAV.
 Only picture data is drawn; the generator preserves its ISO9660 filesystem extents.
 
 ## Hologram controls
 
-- **Patch**: size, radius, illumination wavelength and viewing geometry set the patch design. Automatic fitting
-  chooses a footprint and lamp angle in the writable grating band. A whole-disc **window** uses the window
-  engine's geometry instead; settings unsupported by that engine are disabled.
+- **Patch**: set size, radius, wavelength and viewing geometry, or fit footprint and lamp angle automatically.
+  Use **Depth placement** for relief (negative depths). A whole-disc **window** uses its own geometry.
 - For [several holograms on one DVD](tutorials/hologram.md#several-holograms-on-one-dvd), choose **Position
   on the disc** and **Add to disc** for each patch. Drag yellow corners to resize, try **Auto-fit without
   overlap** or set list priority.
@@ -99,8 +97,8 @@ Only picture data is drawn; the generator preserves its ISO9660 filesystem exten
   **Finish now** waits for the current pass, then writes and checks the result: it is not an immediate abort.
   GS wires retains the completed pass; point GS retains its best measured pass. Export and simulation take
   additional time. **Cancel** aborts the active task; cancelling a simulation does not delete the completed ISO.
-- With **Simulate the result automatically after computing** ticked (default), the **Simulated** tab is filled
-  after each hologram computation, including after Finish now. This adds a few minutes and can be cancelled.
+- **Simulate the result automatically after computing** (default) runs after Compute or Finish now.
+  Simulation can take minutes per hologram. Cancel it without losing the ISO.
 - Number fields and drop-down lists ignore the mouse wheel, which scrolls the settings instead. Click a field
   and type, or use its arrows.
 - Path-traced settings control sampling, lighting and viewing geometry. Simulating stereo views after export
@@ -134,9 +132,8 @@ In the Studio layout, the top tabs switch between **Computation**, **Burning/Pri
 A step bar at the top ticks what is done and says what to do next; click a step to see where. F1 lists the
 shortcuts. In Computation, scroll the settings on the left; drag the divider to give the disc preview more
 room. The **4–5 · Check and compute** bar stays below both columns: set the folder and job name, then choose
-**Preview result**
-(**Preview target** for holograms) or **Compute**. Progress and **Cancel** appear there during a task;
-**Finish now** is available for computations that support it. Computing does not write to the drive.
+**Preview result** (**Preview target** for holograms) or **Compute**. Progress estimates time left once
+enough reports arrive. **Cancel** stops the task; **Finish now** is optional. Compute never burns a disc.
 
 ## Optional: help chat and image generator
 

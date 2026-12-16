@@ -19,7 +19,8 @@ CONTEXT_TOKENS = 10240
 TOPICS = (
     ("docs/JOB_FORMAT.md", ("job", "sidecar", "json", "format", "hash", "sha", "portab", "sposta", "move", "worker",
                             "iso", "lavor", "ricalcol", "recomput")),
-    ("docs/tutorials/hologram.md", ("hologram", "ologramm", "olograf", "wire", "cube", "cubo", "cubi")),
+    ("docs/tutorials/hologram.md", ("hologram", "ologramm", "olograf", "wire", "cube", "cubo", "cubi",
+                                    "relief", "riliev", "sporgen", "depth placement")),
     ("docs/tutorials/classic.md", ("classic", "classico", "collage", "photo", "foto", "dither", "picture", "immagin")),
     ("docs/tutorials/lenticular.md", ("lenticul", "lenticol", "stereo", "flip", "sequence", "sequenza")),
     ("docs/tutorials/multiview.md", ("multi-view", "multiview", "multi view", "multivist", "multi-vist",
