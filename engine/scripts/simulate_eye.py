@@ -4,10 +4,12 @@ EFMPlus), then the eye model at several positions.
     python scripts/simulate_eye.py --iso out/cubes/cubes_hologram.iso
     python scripts/simulate_eye.py --iso ... --led            # + a red LED, 20 nm wide (every 4th turn)
     python scripts/simulate_eye.py --iso ... --stride 4       # every 4th turn only (4x faster preview)
+    python scripts/simulate_eye.py --iso disc.iso --meta disc.holograms/02/patch.json   # one of several holograms
 
-Writes next to the image: sim_eye<dx>.png (simulated | ideal), sim_stereo.png (left | right, for parallel
-viewing), sim_parallax.gif (the head moving across the viewing zone), sim_metrics.json, and the section
-"Simulation" of VIEWING_KEY.md.
+Writes next to the image (with --meta: next to that file): sim_eye<dx>.png (simulated | ideal), sim_stereo.png
+(left | right, for parallel viewing), sim_parallax.gif (the head moving across the viewing zone), sim_metrics.json,
+and the section "Simulation" of VIEWING_KEY.md. A hologram written away from 12 o'clock is seen as from the disc
+turned until it is at 12 o'clock; the other holograms of the disc are not simulated.
 """
 import argparse
 import json
@@ -36,6 +38,9 @@ LED_FWHM_NM = 20.0
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--iso", required=True)
+    ap.add_argument("--meta", default=None,
+                    help="the patch's description (default: the image's sidecar, ISO.json); for an image of several "
+                         "holograms, one patch's patch.json: the views and the figures are written next to it")
     ap.add_argument("--eyes", default="-32.5,0,32.5", help="eye positions (mm sideways) for the still images")
     ap.add_argument("--parallax", type=int, default=7, help="frames of the parallax animation (0: none)")
     ap.add_argument("--stride", type=int, default=1, help="simulate one turn in n (drawn at random)")
@@ -45,13 +50,21 @@ def main():
                     help="keep the still images and their figures (sim_metrics.json): redo the animation and the LED only")
     a = ap.parse_args()
     t0 = time.time()
-    base = os.path.dirname(os.path.abspath(a.iso))
-    with open(a.iso + ".json", encoding="utf-8") as fh:
+    meta_path = a.meta or a.iso + ".json"
+    base = os.path.dirname(os.path.abspath(meta_path))
+    with open(meta_path, encoding="utf-8") as fh:
         meta = json.load(fh)
+    if meta.get("patches") and not a.meta:
+        raise SystemExit("this image holds several holograms: give one of them with --meta <its folder>/patch.json")
     d = Design.from_json(meta["design"])
     preset = preset_from_meta(meta)
     cloud = dict(np.load(os.path.join(base, meta.get("cloud", "cloud.npz"))))
     patch = Patch(d, preset, cloud)
+    if meta.get("clipped_frames"):
+        frames = np.load(os.path.join(base, meta["frame_numbers"]))
+        patch.retain_frames(np.isin(patch.f, frames))
+        if patch.F != meta["frames"] or patch.clipped_frames != meta["clipped_frames"]:
+            raise ValueError("The saved frames do not match this clipped hologram.")
     medium = medium_of(meta)
     reader = IsoReader(a.iso, preset.psn_offset, background_q=dark_sector_q(), sector_info=medium.sector_information)
     lev = iso_levels(patch, reader)

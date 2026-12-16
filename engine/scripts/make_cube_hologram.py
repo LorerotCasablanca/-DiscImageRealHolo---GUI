@@ -47,7 +47,7 @@ sys.path.insert(0, ROOT)
 
 from realholo import calibrations, fit, target                      # noqa: E402
 from realholo.config import Design                                  # noqa: E402
-from realholo.engine import Engine, SceneEngine                     # noqa: E402
+from realholo.engine import Engine, Patch, SceneEngine              # noqa: E402
 from realholo.iso import file_sha256, steer_iso, write_iso, write_sidecar  # noqa: E402
 from realholo.media import DEFAULT, MEDIA                           # noqa: E402
 from realholo.report import draw_layout, write_key                  # noqa: E402
@@ -101,6 +101,9 @@ def parse():
                                                             "(default 35 for the cubes, 0 for a line set)")
     ap.add_argument("--pitch", type=float, default=None, help="turn about the horizontal, deg (25 for the cubes, 0)")
     ap.add_argument("--radius", type=float, default=0.0, help="patch centre from the hub, mm (0: fitted, or 40)")
+    ap.add_argument("--angle", type=float, default=0.0,
+                    help="where the patch is on the disc, degrees clockwise from 12 o'clock (90: 3 o'clock). It is "
+                         "designed as at 12 o'clock and seen by turning the disc until it is there")
     ap.add_argument("--eye-distance", type=float, default=400.0)
     ap.add_argument("--eyebox", type=float, default=100.0)
     ap.add_argument("--lamp-distance", type=float, default=800.0)
@@ -111,7 +114,11 @@ def parse():
     ap.add_argument("--iterations", type=int, default=5, help="WGS iterations after the random-superposition pass")
     ap.add_argument("--gamma", type=float, default=0.0, help="WGS step exponent (0: 0.8 for wires, 0.5 for points)")
     ap.add_argument("--seed", type=int, default=1)
-    ap.add_argument("--no-iso", action="store_true", help="design only (no image)")
+    ap.add_argument("--no-iso", action="store_true",
+                    help="design only (no image): the patch's frames and bytes stay in --out (frames.npy, "
+                         "frame_bytes.npy, patch.json) for realholo.multi to put several patches on one disc")
+    ap.add_argument("--layout-only", action="store_true",
+                    help="build and validate the patch geometry without pairing points or optimising any bytes")
     ap.add_argument("--simulate", action="store_true", help="simulate the eye views from the written image")
     sc = ap.add_argument_group("scene targets (--target *.xml, realholo.scene)")
     sc.add_argument("--max-depth", type=float, default=40.0, help="deepest point behind the disc, mm")
@@ -179,7 +186,7 @@ def main():
     say(f"for {medium.label} discs with MID {', '.join(media_ids)}")
     d = Design(wavelength_nm=a.wavelength, center_mm=(0.0, a.radius or 40.0), eye_distance_mm=a.eye_distance,
                eyebox_mm=a.eyebox, lamp_distance_mm=a.lamp_distance, carrier_u=a.carrier_u or 0.45,
-               row_mm=a.thickness, spacing_mm=a.spacing)
+               row_mm=a.thickness, spacing_mm=a.spacing, angle_deg=a.angle % 360.0)
     kind, path = target_kind(a.target)
     stem = os.path.splitext(os.path.basename(path))[0] if path else "cubes"
     a.name = a.name or f"{stem}_hologram"
@@ -258,7 +265,9 @@ def main():
                        "marker": marker}, fh, indent=1)
     np.savez(os.path.join(a.out, "cloud.npz"), **cloud)
 
-    if a.method == "wire":
+    if a.layout_only:
+        eng = Patch(d, preset, cloud, say=say)
+    elif a.method == "wire":
         eng = WireEngine(d, preset, wires, cloud, seed=a.seed, say=say)
     elif kind == "scene":
         eng = SceneEngine(d, preset, cloud, deal=a.deal if a.deal == "auto" else int(a.deal), seed=a.seed, say=say)
@@ -283,6 +292,8 @@ def main():
     if any(v is not None and v < 2.0 for a_ in arcs.values() for v in a_["gap_mm"]):
         raise SystemExit("a line of the dark filler shows on the drawing inside the eyebox: make the eyebox narrower")
     d.save(os.path.join(a.out, "design.json"))
+    if a.layout_only:
+        return
     from realholo.stopping import EarlyStop
     stopper = EarlyStop(a.early_stop, a.patience, a.stop_file, say=say)
     if a.method == "wire":
@@ -342,7 +353,8 @@ def main():
     if chosen:
         extra["calibration_choice"] = {k: chosen.get(k) for k in ("Recorder", "Firmware", "Mid", "Source", "Match", "Note")}
     if a.no_iso:
-        np.save(os.path.join(a.out, "frame_bytes.npy"), data)
+        from realholo.multi import save_part
+        save_part(a.out, eng, data, history, extra)
     else:
         iso = os.path.join(a.out, a.name + ".iso")
         total = write_iso(iso, eng, data, say=say)

@@ -20,6 +20,11 @@ The request (UTF-8 JSON, written by the GUI):
     passes        the most optimiser passes those options allow (for the progress bar)
     preview       true: stop before optimising
     app_job, placement, parameters   copied into the sidecar
+    patches       several holograms on one disc (engine "patch" only): [{"label", "angle_deg" (clockwise from
+                  12 o'clock), "args", "passes", "id" (returned as is)}, ...]; each is computed on its own in
+                  <out>/<name>.holograms/NN and realholo.multi writes them into one image (the top-level args and
+                  passes are then unused). parameters.hologram_priority: true lets earlier entries claim shared
+                  recording frames; otherwise any overlap blocks the job.
 """
 import argparse
 import datetime
@@ -77,10 +82,14 @@ class Tracker:
         self.engine = None
         self.sidecar_part = None
         self.fitted = None
+        self.span = (0.0, 1.0)                   # the share of the whole job the stages fill (one of several patches)
+        self.prefix = ""
+        self.on_patch = None                     # after geometry, before pairing points/wires with frames
 
     def at(self, stage, text, part=0.0):
         a, b = self.stages.get(stage, (0.0, 0.0))
-        progress(a + (b - a) * min(max(part, 0.0), 1.0), text)
+        lo, hi = self.span
+        progress(lo + (hi - lo) * (a + (b - a) * min(max(part, 0.0), 1.0)), self.prefix + text)
 
 
 def hook(owner, name, before=None, after=None):
@@ -123,7 +132,6 @@ def install_hooks(engine, scene, preview, t, mixture=None, usable=None):
     def remember(args, _):
         t.engine = args[0]
 
-    passes = t.passes
     init, update = stopping.EarlyStop.__init__, stopping.EarlyStop.update
     t.done, t.seconds, t.started, t.shown = None, [], time.monotonic(), -1
 
@@ -138,11 +146,14 @@ def install_hooks(engine, scene, preview, t, mixture=None, usable=None):
         self._passes = 0
         if preview and engine == "patch":
             raise Ready()
+        if engine == "patch" and t.engine.clipped_frames and not t.engine.n_pairs:
+            raise ValueError(t.prefix + "Priority left no visible part of the target. Move or resize the holograms.")
         if mixture and not hasattr(t, "picture"):
             from mixed_picture import MixedPicture
             t.picture = MixedPicture(mixture, t.engine, usable)
         t.done, t.seconds, t.started, t.shown = 0, [], time.monotonic(), -1
-        t.at("optimise", f"Optimising: pass 1 of at most {passes} (GPU setup / first kernel compilation may take longer)")
+        t.at("optimise", f"Optimising: pass 1 of at most {t.passes} (GPU setup / first kernel compilation may take "
+                         "longer)")
 
     def stop_update(self, value):
         stop = update(self, value)
@@ -151,8 +162,8 @@ def install_hooks(engine, scene, preview, t, mixture=None, usable=None):
         t.seconds.append(now - t.started)
         t.started, t.done, t.shown = now, self._passes, -1
         best = "" if self.best == math.inf else f"; best figure of merit {self.best:.4g}"
-        t.at("optimise", f"Optimising: {self._passes} of at most {passes} passes done{pass_text()}{best}",
-             self._passes / passes)
+        t.at("optimise", f"Optimising: {self._passes} of at most {t.passes} passes done{pass_text()}{best}",
+             self._passes / t.passes)
         return stop
     stopping.EarlyStop.__init__ = stop_init
     stopping.EarlyStop.update = stop_update
@@ -164,8 +175,8 @@ def install_hooks(engine, scene, preview, t, mixture=None, usable=None):
         tenth = int(part * 10)
         if tenth != t.shown:
             t.shown = tenth
-            t.at("optimise", f"Optimising: pass {t.done + 1} of at most {passes}, {int(part * 100)}% of the "
-                             f"frames{pass_text()}", (t.done + part) / passes)
+            t.at("optimise", f"Optimising: pass {t.done + 1} of at most {t.passes}, {int(part * 100)}% of the "
+                             f"frames{pass_text()}", (t.done + part) / t.passes)
 
     def within_pass(args):
         # _field runs before the chunk: only earlier chunks are complete.
@@ -208,6 +219,13 @@ def install_hooks(engine, scene, preview, t, mixture=None, usable=None):
 
         def fitted(args, value):
             t.fitted = {"size_mm": round(float(value[0]), 3), "radius_mm": round(float(value[1]), 3)}
+
+        def restrict_patch(args, _):
+            if t.on_patch is not None:
+                t.engine = args[0]
+                t.on_patch(t.engine)
+
+        hook(eng_mod.Patch, "__init__", after=restrict_patch)
         hook(fit, "fit_cubes", after=fitted)
         hook(fit, "fit_lineset", after=fitted)
         for cls in (wire.WireEngine, eng_mod.Engine, eng_mod.SceneEngine):
@@ -336,6 +354,10 @@ def compute(request_path, stop_file):
     os.environ["REALHOLO_CALIBRATIONS"] = table
     sys.path.insert(0, ROOT)
     sys.path.insert(0, HERE)
+    if req.get("patches"):
+        if engine != "patch":
+            return fail("Several holograms on one disc need the patch engine.")
+        return compute_multi(req, stop_file, cal, preset_path, preview)
 
     target = args[args.index("--target") + 1] if "--target" in args else ""
     scene = engine == "window" or target.lower().endswith(".xml")
@@ -376,11 +398,9 @@ def compute(request_path, stop_file):
         return fail("the engine finished without writing an image (was --no-iso given?)")
     with open(part, encoding="utf-8") as fh:
         meta = json.load(fh)
-    size = os.path.getsize(iso_path)
     if mixture:
         meta["reserved_box_mm"] = t.picture.box
         meta["background"] = "Classic monochrome pictures outside the reserved patch; dark filler elsewhere."
-    ids = meta.get("media_ids") or cal.get("mids") or []
     previews = {}
     for key, file in (("layout", "setup.png"), ("target", "target_views.png"), ("target", "map.png")):
         if os.path.isfile(os.path.join(out, file)) and key not in previews:
@@ -398,8 +418,19 @@ def compute(request_path, stop_file):
             say(f"WARNING: The combined preview could not be saved: {exc}")
         else:
             previews["preview"] = rel
-    app_job = {"format": FORMAT, "version": VERSION, "mode": "hologram", "effect": engine, "engine": "realholo",
-               "engine_version": "realholo (DiscImageRealHoloDMD)",
+    box = getattr(t.engine, "box", None) if engine == "patch" else None
+    return finish(req, cal, iso_path, meta, previews, part, t0,
+                  {"fitted": t.fitted, "box_canvas_mm": [round(float(v), 4) for v in box] if box is not None else None,
+                   "design": meta.get("design"), "reserved_box_mm": meta.get("reserved_box_mm")})
+
+
+def finish(req, cal, iso_path, meta, previews, part, t0, details):
+    """Complete the sidecar with the application's fields, write it (the job is then finished) and report."""
+    out, name = os.path.dirname(iso_path), req["name"]
+    size = os.path.getsize(iso_path)
+    ids = meta.get("media_ids") or cal.get("mids") or []
+    app_job = {"format": FORMAT, "version": VERSION, "mode": "hologram", "effect": req.get("engine"),
+               "engine": "realholo", "engine_version": "realholo (DiscImageRealHoloDMD)",
                "created": datetime.datetime.now().astimezone().isoformat(timespec="seconds"), "name": name}
     app_job.update({k: v for k, v in (req.get("app_job") or {}).items() if k not in ("format", "version")})
     meta.update({"app_job": app_job, "calibration": cal["id"], "media": cal["media"],
@@ -412,15 +443,162 @@ def compute(request_path, stop_file):
     write_json(sidecar, meta)
     remove(part)
     progress(1.0, "Done")
-    box = getattr(t.engine, "box", None) if engine == "patch" else None
+    histories = [meta.get("gs_history") or []] + [e.get("gs_history") or [] for e in meta.get("patches") or []]
+    early = next((h.get("early_stop") for hist in histories for h in reversed(hist)
+                  if isinstance(h, dict) and h.get("early_stop")), None)
     result({"iso": iso_path, "sidecar": sidecar, "previews": {k: os.path.join(out, v) for k, v in previews.items()},
-            "fitted": t.fitted, "box_canvas_mm": [round(float(v), 4) for v in box] if box is not None else None,
-            "design": meta.get("design"), "reserved_box_mm": meta.get("reserved_box_mm"),
-            "trial": bool(meta.get("trial_sha256") and not meta.get("sha256")),
-            "early_stop": next((h.get("early_stop") for h in reversed(meta.get("gs_history") or [])
-                                if isinstance(h, dict) and h.get("early_stop")), None),
+            **details, "trial": bool(meta.get("trial_sha256") and not meta.get("sha256")), "early_stop": early,
             "seconds": round(time.time() - t0, 1)})
     return 0
+
+
+def release(t):
+    """Let go of the engine of a finished patch and of the graphics card's memory it held."""
+    import gc
+    t.engine = None
+    gc.collect()
+    try:
+        import cupy
+        cupy.get_default_memory_pool().free_all_blocks()
+        cupy.get_default_pinned_memory_pool().free_all_blocks()
+    except Exception:                                             # noqa: BLE001 - nothing to free without CuPy
+        pass
+
+
+def compute_multi(req, stop_file, cal, preset_path, preview):
+    """Several holograms on one disc (realholo.multi): every patch computed on its own at its angle
+    (make_cube_hologram.py --no-iso --angle, in <out>/<name>.holograms/NN), then one image of all of them."""
+    import numpy as np
+    from realholo import calibrations, multi
+    from realholo.config import Design, clock
+    from realholo.report import draw_disc
+    from realholo.simulate import montage
+
+    out, name = os.path.abspath(req["out"]), req["name"]
+    iso_path = os.path.join(out, name + ".iso")
+    patches = req["patches"]
+    n = len(patches)
+    priority = (req.get("parameters") or {}).get("hologram_priority") is True
+    if (req.get("parameters") or {}).get("classic_mix"):
+        return fail("Classic photos cannot be mixed with several holograms on one disc yet.")
+    scenes = [str(dict(zip(a, a[1:])).get("--target", "")).lower().endswith(".xml")
+              for a in ([str(x) for x in p.get("args", [])] for p in patches)]
+    t = Tracker(STAGES["patch"], 1)
+    install_hooks("patch", any(scenes), preview, t)
+    preset = calibrations.resolve(preset_path)
+    root = os.path.join(out, name + ".holograms")
+    if os.path.isdir(root):
+        import shutil
+        shutil.rmtree(root)
+    taken = np.zeros(preset.total_sectors * multi.FRAMES_PER_SECTOR, dtype=np.uint8)
+    overlaps, parts, infos = [], [], []
+    span = 1.0 if preview else STAGES["patch"]["optimise"][1]
+    t0 = time.time()
+    for i, p in enumerate(patches):
+        label = str(p.get("label") or f"Hologram {i + 1}")
+        angle = float(p.get("angle_deg", 0.0)) % 360.0
+        where = clock(angle)
+        folder = os.path.join(root, f"{i + 1:02d}")
+        os.makedirs(folder, exist_ok=True)
+        stages = STAGES["patch-scene" if scenes[i] else "patch"]
+        t.stages = {k: (a / span, b / span) for k, (a, b) in stages.items() if b <= span + 1e-9}
+        t.span = (span * i / n, span * (i + 1) / n)
+        t.prefix = f"Hologram {i + 1} of {n} ({label}, {where}): "
+        t.passes = max(int(p.get("passes") or 1), 1)
+        t.engine, t.fitted, t.done = None, None, None
+
+        def claim(eng, i=i, label=label, where=where):
+            keep, shared = multi.claim_frames(taken, eng.f, i + 1)
+            infos[i].update(frame_count=eng.F, shared=shared)
+            if not shared:
+                return
+            text = "; ".join(f"{label} ({where}) and {infos[j - 1]['label']} ({infos[j - 1]['clock']}) share "
+                             f"{count:,} sync frames" for j, count in shared.items())
+            overlaps.append(text)
+            if not priority:
+                if not preview:
+                    raise ValueError(f"Holograms overlap on the disc: {text}. Resize them or enable priority.")
+            elif not keep.any():
+                infos[i]["covered"] = True
+                if not preview:
+                    raise ValueError(t.prefix + "Completely covered by earlier holograms. Move or resize it.")
+            else:
+                eng.retain_frames(keep)
+                say(t.prefix + f"Priority: {eng.clipped_frames:,} frames reserved by earlier holograms.")
+
+        t.on_patch = claim
+        infos.append({"id": p.get("id"), "label": label, "angle_deg": angle, "clock": where,
+                      "folder": os.path.relpath(folder, out).replace(os.sep, "/")})
+        t.at("setup", "Preparing the design" + (" (loading the path tracer)" if scenes[i] else ""))
+        argv = ["--out", folder, "--name", f"{name}_{i + 1:02d}", "--preset", preset_path, "--media", cal["media"]]
+        for mid in cal.get("mids", []):
+            argv += ["--media-id", mid]
+        if stop_file and not preview:
+            argv += ["--stop-file", stop_file]
+        argv += [str(x) for x in p.get("args", [])] + ["--angle", angle, "--no-iso"]
+        # Only a potentially clipped target needs a pairing check for visibility during layout.
+        if preview and (not priority or i == 0):
+            argv.append("--layout-only")
+        try:
+            message = run_script(os.path.join(HERE, SCRIPTS["patch"]), argv)
+        except Ready:
+            message = None
+        if message:
+            return fail(f"Hologram {i + 1} ({label}, {where}): {message}")
+        if preview:
+            info = patch_preview(t, folder)
+            info.update(infos[i])
+            if t.engine.clipped_frames and not t.engine.n_pairs:
+                info["covered"] = True
+            infos[i] = info
+            release(t)
+            continue
+        infos[i].update({"fitted": t.fitted, "design": t.engine.design.to_json(),
+                         "box_canvas_mm": [round(float(v), 4) for v in t.engine.box]})
+        release(t)
+        parts.append(multi.load_part(folder, label))
+
+    # one drawing of the disc with every hologram, and the patches' target views one under the other
+    drawn = []
+    for i in range(n):
+        folder = os.path.join(out, infos[i]["folder"])
+        with open(os.path.join(folder, "design.json"), encoding="utf-8") as fh:
+            d = Design.from_json(json.load(fh))
+        drawn.append((d, dict(np.load(os.path.join(folder, "cloud.npz"))), infos[i]["label"]))
+    layout = os.path.join(name + ".holograms", "layout.png")
+    draw_disc(os.path.join(out, layout), preset, drawn)
+    targets = [os.path.join(out, x["folder"], "target_views.png") for x in infos]
+    target = os.path.join(name + ".holograms", "target_views.png")
+    montage([p for p in targets if os.path.isfile(p)], os.path.join(out, target), 1)
+    previews = {"layout": layout, "target": target}
+    t.stages, t.span, t.prefix, t.on_patch = STAGES["patch"], (0.0, 1.0), "", None
+    if preview:
+        progress(1.0, "Preview ready")
+        result({"preview": True, "patches": infos, "overlaps": overlaps,
+                "previews": {k: os.path.join(out, v) for k, v in previews.items()},
+                "seconds": round(time.time() - t0, 1)})
+        return 0
+    part = iso_path + ".json.part"
+    mids = parts[0].meta.get("media_ids") or cal.get("mids") or []
+    meta = multi.compose(iso_path, parts, preset, extra={"media": cal["media"], "media_ids": mids}, sidecar=part,
+                         say=say, stage=t.at)
+    return finish(req, cal, iso_path, meta, previews, part, t0,
+                  {"fitted": None, "box_canvas_mm": None, "design": None, "reserved_box_mm": None, "patches": infos,
+                   "overlaps": overlaps})
+
+
+def stack_labelled(paths, labels, out):
+    """Pictures one under the other, each under a line of text."""
+    from PIL import Image, ImageDraw
+    ims = [Image.open(p).convert("RGB") for p in paths]
+    bar = 24
+    m = Image.new("RGB", (max(i.width for i in ims), sum(i.height + bar for i in ims)), (40, 40, 40))
+    dr, y = ImageDraw.Draw(m), 0
+    for im, text in zip(ims, labels):
+        dr.text((8, y + 6), text, fill=(255, 220, 120))
+        m.paste(im, (0, y + bar))
+        y += bar + im.height
+    m.save(out)
 
 
 def simulate(sidecar, eyes, led=False):
@@ -434,17 +612,44 @@ def simulate(sidecar, eyes, led=False):
     sys.path.insert(0, ROOT)
     sys.path.insert(0, HERE)
     base = os.path.dirname(os.path.abspath(iso_path))
-    before = {p: os.path.getmtime(p) for p in glob.glob(os.path.join(base, "sim_*.png"))}
-    progress(-1, "Simulating what the eyes see (this can take several minutes)")
-    argv = ["--iso", iso_path] + (["--eyes", eyes] if eyes else []) + (["--led"] if led and not window else [])
-    message = run_script(script, argv)
-    if message:
-        return fail(message)
-    images = sorted(p for p in glob.glob(os.path.join(base, "sim_*.png"))
-                    if p not in before or os.path.getmtime(p) > before[p])
     order = ("sim_stereo.png", "sim_views.png", "sim_whole.png")
-    images.sort(key=lambda p: (os.path.basename(p) not in order, order.index(os.path.basename(p))
-                               if os.path.basename(p) in order else 0, p))
+
+    def run(folder, extra, text):
+        before = {p: os.path.getmtime(p) for p in glob.glob(os.path.join(folder, "sim_*.png"))}
+        argv = ["--iso", iso_path] + extra + (["--eyes", eyes] if eyes else []) + (["--led"] if led and not window
+                                                                                    else [])
+        message = run_script(script, argv)
+        if message:
+            raise ValueError(text + message)
+        images = sorted(p for p in glob.glob(os.path.join(folder, "sim_*.png"))
+                        if p not in before or os.path.getmtime(p) > before[p])
+        images.sort(key=lambda p: (os.path.basename(p) not in order, order.index(os.path.basename(p))
+                                   if os.path.basename(p) in order else 0, p))
+        return images
+
+    images = []
+    entries = meta.get("patches") or []
+    if entries:
+        # one simulation per hologram, each as seen with that hologram turned to 12 o'clock
+        firsts, labels = [], []
+        for i, e in enumerate(entries):
+            text = f"Hologram {i + 1} of {len(entries)} ({e.get('label')}, {e.get('clock')}): "
+            progress(-1, text + "simulating what the eyes see (this can take several minutes)")
+            folder = os.path.join(base, e["folder"])
+            made = run(folder, ["--meta", os.path.join(folder, "patch.json")], text)
+            images += made
+            if made:
+                firsts.append(made[0])
+                labels.append(f"{i + 1}. {e.get('label')} at {e.get('clock')} (turn the disc to bring it to "
+                              "12 o'clock to see it)")
+        if firsts:
+            stem = os.path.splitext(os.path.basename(iso_path))[0]
+            combined = os.path.join(base, stem + ".holograms", "sim_holograms.png")
+            stack_labelled(firsts, labels, combined)
+            images.insert(0, combined)
+    else:
+        progress(-1, "Simulating what the eyes see (this can take several minutes)")
+        images = run(base, [], "")
     progress(1.0, "Simulation done")
     result({"images": images})
     return 0

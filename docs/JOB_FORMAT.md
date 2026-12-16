@@ -79,6 +79,21 @@ Field rules:
 - Mixed exports can include `previews.preview`, a combined geometric view in `<name>.previews/preview.png`.
   This optional PNG can travel with the ISO and sidecar without the sources. Older jobs can rebuild the view
   from the exported `previews.layout` and the original photo files without changing the ISO or sidecar.
+- A patch hologram written away from 12 o'clock has `design.angle_deg` (degrees clockwise from 12 o'clock).
+  Its `design.center_mm` and `box_canvas_mm` stay in the patch's own frame, as if it were at 12 o'clock. Turn
+  them clockwise by `angle_deg` for disc coordinates; `placement` carries `angle_deg` and `clock`, too.
+- **Several holograms on one disc** are still one `hologram` / `patch` job with one ISO and SHA-256. The sidecar
+  has `target_kind: "multi"` and a `patches` list, one entry per hologram in writing order. Each entry has
+  `label`, `angle_deg`, `clock` (for example `"4:30"`), `folder`, `design`, `box_canvas_mm` (its own frame),
+  `patch_lba`, `frames` and that hologram's engine fields. `folder` is relative to the sidecar's folder:
+  `<name>.holograms/NN` holds that hologram's `patch.json` and reports. The top-level `patch_lba` spans every
+  patch, and `frames`, `points` and `pairs` are totals. `placement.holograms` and `parameters.holograms` hold
+  the panel's settings for each hologram. `parameters.hologram_priority` defaults to `false` (reject overlap).
+  When `true`, the first patch claiming a sync frame keeps it; subsequent patches exclude it before pairing
+  points or wires with frames. Each patch's `frames` counts retained frames and `clipped_frames` counts
+  those lost to earlier patches. The saved `frames.npy` arrays are disjoint. Keep them with `patch.json`:
+  the simulator uses the retained frame numbers for clipped patches. Classic photos cannot be mixed with
+  several holograms.
 
 **Legacy files.** Sidecars written by the command-line hologram engine before this format have no `app_job`. A sidecar
 whose `kind` starts with `realholo` is read as `mode = hologram`, `engine = realholo`; a missing `media` means `dvd-r`;
@@ -131,6 +146,18 @@ For a Classic collage, `placement.layers` replaces the single-picture transform.
 `flip_v` (default false) to mirror the picture about its own axes before it is rotated. The worker composites the first frame of each
 source with transparency in disc coordinates before DVD or CD encoding. The sidecar retains the order
 and placements; burning the ISO does not need the original pictures. Single-picture requests are unchanged.
+
+The hologram panel's request for `engine/scripts/holo_job.py --request <file>` carries `engine`, `out`, `name`,
+`preview`, `passes`, `calibration`, the engine's `args`, `app_job`, `placement` and `parameters`. For several
+holograms on one disc it has `engine: "patch"` and a `patches` list instead of `args`. Each entry holds `id`,
+`label`, `angle_deg`, `args` (that hologram's engine options) and `passes`. The worker computes every patch into
+`<out>/<name>.holograms/NN` and then writes one ISO. With `preview: true` it only builds them, and its result has
+`patches` (each with `box_canvas_mm`, `fitted`, `design` and `in_band`) and `overlaps`, a list of messages.
+Each patch reports `frame_count` before clipping and `shared`, a map from earlier 1-based row numbers
+(JSON string keys) to conflicting frame counts. A frame shared by three or more rows is counted against
+its first owner only. In priority mode, `covered: true` means no frames or no visible target pairs would
+remain; the preview reports it but computation rejects it. The GUI checks an unverified multi-patch layout
+with a preview request before starting optimisation.
 
 A Classic CD-R sidecar must also declare `"cd_format": "mode1-2048"`. For CD only, alignment is **one
 2048-byte data sector**, not a 16-sector DVD ECC block. CD geometry includes `linear_velocity_mm_s` and an

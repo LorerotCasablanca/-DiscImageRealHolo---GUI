@@ -61,10 +61,12 @@ def frame_runs(box, preset, spiral, theta_ref=0.0):
 
 
 def busy(boxes, preset, spiral, n_frames, margin, theta_ref=0.0):
-    """bool (n_frames,): the frame's track crosses some box grown by margin (mm) on every side."""
+    """bool (n_frames,): the frame's track crosses some box grown by margin (mm) on every side. theta_ref: one angle
+    for every box, or one per box (each box in the canvas turned by its angle, as Pieces)."""
     d = np.zeros(n_frames + 1, dtype=np.int16)
-    for x0, x1, y0, y1 in boxes:
-        runs = frame_runs((x0 - margin, x1 + margin, y0 - margin, y1 + margin), preset, spiral, theta_ref)
+    thetas = np.broadcast_to(np.asarray(theta_ref, dtype=np.float64), (len(boxes),))
+    for (x0, x1, y0, y1), th in zip(boxes, thetas):
+        runs = frame_runs((x0 - margin, x1 + margin, y0 - margin, y1 + margin), preset, spiral, float(th))
         runs = np.clip(runs, 0, n_frames)
         runs = runs[runs[:, 1] > runs[:, 0]]
         np.add.at(d, runs[:, 0], 1)
@@ -90,7 +92,7 @@ def _spread(free, k):
 
 
 def plan(boxes, preset, spiral, total_sectors, theta_ref=0.0):
-    """The PO plan of the whole image for pictures with these canvas boxes.
+    """The PO plan of the whole image for pictures with these canvas boxes (theta_ref: as busy()).
 
     Returns {"free": (B, 2, 16) int16 rows (0..191) that carry the solved bytes, per half; "want": (B, 2, 16) int16
     the PO rows (0..15) they steer; "m": (B, 2) how many of each are used (16 almost everywhere); "near": (n_frames,)

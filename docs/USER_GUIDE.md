@@ -78,6 +78,9 @@ Only picture data is drawn; the generator preserves its ISO9660 filesystem exten
 - **Patch**: size, radius, illumination wavelength and viewing geometry set the patch design. Automatic fitting
   chooses a footprint and lamp angle in the writable grating band. A whole-disc **window** uses the window
   engine's geometry instead; settings unsupported by that engine are disabled.
+- For [several holograms on one DVD](tutorials/hologram.md#several-holograms-on-one-dvd), choose **Position
+  on the disc** and **Add to disc** for each patch. Drag yellow corners to resize, try **Auto-fit without
+  overlap** or set list priority.
 - For scenes, the live editor accepts independent OBJ, PLY, STL and GLB meshes. Select a model to translate,
   rotate, scale or remove it. Work in millimetres: editor X points right, Y behind the disc and Z up. The eye is
   at `(0, -eye_distance, 0)`. Under **Selected model → Texture**, keep the imported diffuse maps, choose a

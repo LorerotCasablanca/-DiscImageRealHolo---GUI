@@ -23,6 +23,18 @@
 
 **Photo and hologram on the same DVD:** use the path-traced **patch**, then drop photos and meshes in **3D scene**. Choose **Give hologram priority** to cut photos around the recording area. The 3D tutorial includes a worked photo-frame example.
 
+## Several holograms on one DVD
+
+Set up each patch, choose **Position on the disc** and press **Add to disc**. Pick 12, 1:30, 3, 4:30, 6, 7:30, 9 or 10:30, or **Other angle** (degrees clockwise from 12 on the recorded side). **Holograms on this disc** keeps each scene across restarts. Double-click to rename. **Edit** loads a row; **Replace** saves panel changes. No Classic photos or whole-disc windows here.
+
+**Preview target** checks the panel only. **Preview the whole disc** measures all recording footprints (dashes are estimates). A footprint includes the viewing zone and may be larger than the target. **Compute** checks an unverified list for shared DVD frames before optimisation, then writes the list, not the panel, into one ISO. Path tracing can take minutes.
+
+- For 12 and 1:30, try **Auto-fit without overlap**. Only conflicting targets shrink; angles and radii stay fixed. Sizes are saved only after a successful frame check. If they cannot fit, move them farther apart.
+- Drag a yellow corner in **Layout on the disc**. Release saves that row without **Replace**. Preview the whole disc first if corners are missing. Reference squares shrink with drawings. For a precise width, use **Edit**, untick **Largest that fits**, set the size and press **Replace**.
+- Overlaps block computation by default. **Use list priority on overlap (top wins)** turns red overlaps amber. Use **Higher priority** or **Lower priority** to put the most important row first. Each shared frame goes to the first row that needs it. Preview and confirmation show the percentage of frames lost below it. Clipping may dim or hide detail. Move or resize fully covered rows.
+
+Turn each hologram to 12 o'clock. The simulation shows it alone, not potential ghosts from opposite patches.
+
 ## When can I stop?
 
 The usual GS limit is **1,000 updates plus one initial pass**. Early stopping checks whether improvement exceeds a threshold (default **0.005**, patience **3**). A pass works on many frames, so the counter need not change every second.

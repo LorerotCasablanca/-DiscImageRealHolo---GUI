@@ -191,6 +191,10 @@ class ModePanel(QWidget):
     def warnings(self):
         return []
 
+    def prepare_compute(self):
+        """Return False if the panel must first check the job in a side task."""
+        return True
+
     def command(self, out_dir, name):
         """(command list, cwd, env) of the worker that computes the job into out_dir."""
         raise NotImplementedError
@@ -534,6 +538,8 @@ class ComputeTab(QWidget):
         p = self.panel()
         if p is None or self.busy() or self.all_problems():
             return
+        if not p.prepare_compute():
+            return
         warns = p.warnings()
         if warns:
             ok = QMessageBox.question(self, "Compute", "\n\n".join(warns) + "\n\nCompute anyway?")
@@ -610,14 +616,14 @@ class ComputeTab(QWidget):
             self.side_task = None
             if status == "done" and on_result and t.result_data is None:
                 status, msg = "failed", "The worker exited without reporting a result. See the log."
-            if status == "done" and on_result:
-                on_result(t.result_data or {})
-            elif status == "failed":
+            if status == "failed":
                 self.previews.setCurrentWidget(self.log)
                 QMessageBox.warning(self, title, msg or "The worker failed; see the log.")
             self.stage.setText(f"{title}: " + {"done": "done.", "cancelled": "cancelled."}.get(status, msg))
             self.progress.setRange(0, 1000)
             self.progress.setValue(1000 if status == "done" else 0)
+            if status == "done" and on_result:
+                on_result(t.result_data or {})  # may start the next check or the computation
             self.update_state()
         t.finished.connect(done)
         self._stage_text = f"{title}..."

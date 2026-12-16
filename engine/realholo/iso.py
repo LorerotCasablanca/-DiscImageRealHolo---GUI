@@ -5,6 +5,7 @@ to a little past the outer edge of the patch and rounded to whole ECC blocks (th
 lead-out). Every byte is chosen in the scrambled domain Q (what reaches the modulator) and stored as
 P = Q XOR mask(PSN), so that the burner's scrambler gives Q back.
 """
+import functools
 import hashlib
 import json
 import os
@@ -22,13 +23,45 @@ from .media import medium_of
 SECTORS_PER_WRITE = 16384                    # 32 MiB per write
 
 
+def sectors_for(f_max, r_max, preset, spiral, extra_mm=0.5):
+    """Sectors of an image whose last frame is f_max, written to extra_mm past r_max, whole ECC blocks."""
+    last = int(f_max) // FRAMES_PER_SECTOR + 1
+    r_end = min(float(r_max) + extra_mm, preset.outer_mm)
+    last = max(last, int(np.ceil(spiral.lba_at_radius(r_end))))
+    last = min(last, preset.total_sectors)
+    return int(-(-last // 16) * 16)
+
+
 def sectors_needed(eng, extra_mm=0.5):
     """Sectors of the image: the patch's last frame plus extra_mm of radius, whole ECC blocks."""
-    last = int(eng.f.max()) // FRAMES_PER_SECTOR + 1
-    r_end = min(float(np.max(eng.r)) + extra_mm, eng.preset.outer_mm)
-    last = max(last, int(np.ceil(eng.spiral.lba_at_radius(r_end))))
-    last = min(last, eng.preset.total_sectors)
-    return int(-(-last // 16) * 16)
+    return sectors_for(eng.f.max(), np.max(eng.r), eng.preset, eng.spiral, extra_mm)
+
+
+@functools.lru_cache(maxsize=1)
+def _background_table():
+    bgq = dark_sector_q()
+    table = np.stack([bgq ^ dc.SCRAMBLER_MASKS[k] for k in range(16)])          # by (psn >> 4) & 15
+    table.setflags(write=False)
+    return table
+
+
+def background(psn_off, s0, s1):
+    """(s1 - s0, 2048) payload of dark sectors s0..s1 (P domain: the dark filler XOR the scrambler's mask)."""
+    psn = np.arange(s0, s1, dtype=np.int64) + psn_off
+    return _background_table()[(psn >> 4) & 0xF]
+
+
+def put_frames(buf, s0, psn_off, lba_f, kind, by):
+    """Write frames (their sector lba_f in buf's sectors from s0, kind 0..25, searched bytes by (n, 91), Q domain)
+    into buf (n_sectors, 2048), P domain."""
+    if lba_f.size == 0:
+        return
+    pay = PAYLOAD_OF[kind]
+    ok = pay >= 0
+    rows = np.broadcast_to((lba_f - s0)[:, None], pay.shape)[ok]
+    cols = pay[ok]
+    m = dc.SCRAMBLER_MASKS[((rows + s0 + psn_off) >> 4) & 0xF, cols]
+    buf[rows, cols] = np.asarray(by)[ok] ^ m
 
 
 def write_iso(path, eng, frame_bytes, extra_mm=0.5, say=print, picture=None, progress=None):
@@ -37,8 +70,6 @@ def write_iso(path, eng, frame_bytes, extra_mm=0.5, say=print, picture=None, pro
     total = sectors_needed(eng, extra_mm)
     if picture is not None:
         total = picture.output_sectors(eng, total)
-    bgq = dark_sector_q()
-    bg = np.stack([bgq ^ dc.SCRAMBLER_MASKS[k] for k in range(16)])              # by (psn >> 4) & 15
     order = np.argsort(eng.f, kind="stable")
     f = eng.f[order]
     by = np.asarray(frame_bytes)[order]
@@ -47,18 +78,12 @@ def write_iso(path, eng, frame_bytes, extra_mm=0.5, say=print, picture=None, pro
     with open(path, "wb") as fh:
         for s0 in range(0, total, SECTORS_PER_WRITE):
             s1 = min(total, s0 + SECTORS_PER_WRITE)
-            psn = np.arange(s0, s1, dtype=np.int64) + psn_off
-            buf = bg[(psn >> 4) & 0xF]
+            buf = background(psn_off, s0, s1)
             if picture is not None:
                 picture.paint(buf, s0, eng)
             i0, i1 = np.searchsorted(lba_f, [s0, s1])
             if i1 > i0:
-                pay = PAYLOAD_OF[kind[i0:i1]]
-                ok = pay >= 0
-                rows = np.broadcast_to((lba_f[i0:i1] - s0)[:, None], pay.shape)[ok]
-                cols = pay[ok]
-                m = dc.SCRAMBLER_MASKS[((rows + s0 + psn_off) >> 4) & 0xF, cols]
-                buf[rows, cols] = by[i0:i1][ok] ^ m
+                put_frames(buf, s0, psn_off, lba_f[i0:i1], kind[i0:i1], by[i0:i1])
             fh.write(buf.tobytes())
             if progress is not None:
                 progress(s1, total)
@@ -70,7 +95,7 @@ def write_iso(path, eng, frame_bytes, extra_mm=0.5, say=print, picture=None, pro
 def po_plan(eng, total_sectors):
     """dvdgrating.holo.rows.plan for the patch: per ECC block 16 data rows per half at least 1 mm from the patch."""
     from dvdgrating.holo import rows
-    return rows.plan([eng.box], eng.preset, eng.spiral, total_sectors)
+    return rows.plan([eng.box], eng.preset, eng.spiral, total_sectors, theta_ref=getattr(eng, "theta_ref", 0.0))
 
 
 def steer_blocks(q, blocks, plan, po_f, po_b):
@@ -114,13 +139,16 @@ def po_frames(eng, frame_bytes):
     return f[o], np.asarray(frame_bytes)[sel][o]
 
 
-def steer_iso(path, eng, frame_bytes, total_sectors, say=print, chunk=512):
+def steer_iso(path, eng, frame_bytes, total_sectors, say=print, chunk=512, progress=None):
     """PO steering of every ECC block the patch touches, in the image file."""
-    t0 = time.time()
     plan = po_plan(eng, total_sectors)
     po_f, po_b = po_frames(eng, frame_bytes)
-    blocks = np.unique(eng.f // 416)
-    psn_off = eng.preset.psn_offset
+    return steer_file(path, plan, po_f, po_b, np.unique(eng.f // 416), eng.preset.psn_offset, say, chunk, progress)
+
+
+def steer_file(path, plan, po_f, po_b, blocks, psn_off, say=print, chunk=512, progress=None):
+    """PO steering of the ECC blocks `blocks` (sorted) of the image file, with the plan and the PO frames' bytes."""
+    t0 = time.time()
     mm = np.memmap(path, dtype=np.uint8, mode="r+")
     try:
         for a in range(0, blocks.size, chunk):
@@ -132,6 +160,8 @@ def steer_iso(path, eng, frame_bytes, total_sectors, say=print, chunk=512):
             q ^= masks
             for i, k in enumerate(blk):
                 mm[int(k) * 16 * 2048:(int(k) + 1) * 16 * 2048] = q[i].reshape(-1)
+            if progress is not None:
+                progress(min(a + chunk, blocks.size), blocks.size)
     finally:
         mm.flush()
         del mm
@@ -141,15 +171,35 @@ def steer_iso(path, eng, frame_bytes, total_sectors, say=print, chunk=512):
     return {"steered_blocks": int(blocks.size), "halves_short": short, "plan": st}
 
 
-def file_sha256(path, chunk=1 << 24):
+def file_sha256(path, chunk=1 << 24, progress=None):
+    """Hex SHA-256 of a file; progress(done_bytes, total_bytes), if supplied, after every chunk."""
     h = hashlib.sha256()
+    total, done = os.path.getsize(path), 0
     with open(path, "rb") as fh:
         while True:
             b = fh.read(chunk)
             if not b:
                 break
             h.update(b)
+            done += len(b)
+            if progress is not None:
+                progress(done, total)
     return h.hexdigest()
+
+
+def patch_meta(eng, history):
+    """The sidecar's fields that describe the patch itself (the composer of several patches keeps one per patch)."""
+    return {
+        "design": eng.design.to_json(),
+        "box_canvas_mm": [round(v, 4) for v in eng.box],
+        "patch_lba": [int(eng.f.min() // FRAMES_PER_SECTOR), int(eng.f.max() // FRAMES_PER_SECTOR)],
+        "r_range_mm": [round(float(np.min(eng.r)), 4), round(float(np.max(eng.r)), 4)],
+        "frames": int(eng.F),
+        "points": int(eng.n_points),
+        "pairs": int(eng.n_pairs),
+        "s_full": eng.s_full,
+        "gs_history": history,
+    }
 
 
 def write_sidecar(path, eng, total_sectors, history, extra=None):
@@ -161,17 +211,10 @@ def write_sidecar(path, eng, total_sectors, history, extra=None):
         "sector_information": medium.sector_information,
         "created": time.strftime("%Y-%m-%d %H:%M:%S"),
         "geometry": preset_to_meta(eng.preset),
-        "design": eng.design.to_json(),
-        "box_canvas_mm": [round(v, 4) for v in eng.box],
         "sectors": int(total_sectors),
-        "patch_lba": [int(eng.f.min() // FRAMES_PER_SECTOR), int(eng.f.max() // FRAMES_PER_SECTOR)],
-        "frames": int(eng.F),
-        "points": int(eng.n_points),
-        "pairs": int(eng.n_pairs),
-        "s_full": eng.s_full,
         "background": "dark filler 80 A0 5B (scrambled domain), unlit bytes inside lit frames 0xA5",
-        "gs_history": history,
     }
+    meta.update(patch_meta(eng, history))
     if extra:
         meta.update(extra)
     with open(path, "w", encoding="utf-8") as fh:

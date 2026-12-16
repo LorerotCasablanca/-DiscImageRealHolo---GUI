@@ -37,9 +37,17 @@ def luminance_per_irradiance(design, efficiency=EFFICIENCY):
     return 683.0 * v * efficiency / solid
 
 
+def clock_text(angle_deg):
+    """'12 o'clock', '3 o'clock', '1:30' for a patch angle_deg clockwise from 12 o'clock."""
+    from .config import clock
+    c = clock(angle_deg)
+    return f"{c[:-3]} o'clock" if c.endswith(":00") else c
+
+
 def draw_layout(eng, path, size=900):
-    """Left: the disc seen from its data side with the hologram at 12 o'clock. Right: seen from above, the disc
-    edge-on with the lamp and the eyes (angles true, distances to scale with each other)."""
+    """Left: the disc seen from its data side with the hologram where it is written (at 12 o'clock unless the design
+    puts it elsewhere). Right: seen from above, with the hologram turned to 12 o'clock, the disc edge-on with the
+    lamp and the eyes (angles true, distances to scale with each other)."""
     from PIL import Image, ImageDraw
     d = eng.design
     W, H = 2 * size, size
@@ -56,15 +64,19 @@ def draw_layout(eng, path, size=900):
     cx, cy = d.center_mm
     c = eng.cloud
     step = max(1, c["xcr"].size // 6000)
-    for x, y in zip(c["xcr"][::step], c["ycr"][::step]):
-        dr.point(P(cx + x, cy + y), fill=(255, 110, 110))
+    X, Y = d.to_disc(cx + c["xcr"][::step], cy + c["ycr"][::step])
+    for x, y in zip(X, Y):
+        dr.point(P(x, y), fill=(255, 110, 110))
     dr.line([P(-56, 12), P(-41, 12)], fill=(200, 200, 200), width=2)
     dr.polygon([P(-41, 13.2), P(-37, 12), P(-41, 10.8)], fill=(200, 200, 200))
     dr.text(P(-58, 17), "at 12 o'clock the track runs to the right", fill=(200, 200, 200))
     dr.text((10, 10), "Disc seen from the data side (recorded side towards you)", fill=(230, 230, 230))
     w, h = c["xcr"].max() - c["xcr"].min(), c["ycr"].max() - c["ycr"].min()
-    dr.text((10, 30), f"hologram (red): {w:.0f} x {h:.0f} mm at 12 o'clock, from {cy + c['ycr'].min():.0f} to "
+    where = clock_text(d.angle_deg)
+    dr.text((10, 30), f"hologram (red): {w:.0f} x {h:.0f} mm at {where}, from {cy + c['ycr'].min():.0f} to "
                       f"{cy + c['ycr'].max():.0f} mm from the centre", fill=(255, 120, 120))
+    if d.angle_deg % 360.0:
+        dr.text((10, 50), "to view it, turn the disc until the hologram is at 12 o'clock", fill=(255, 120, 120))
     # top view
     ox, oy = size + size // 2, int(size * 0.86)
     k = size * 0.70 / max(d.lamp_distance_mm, d.eye_distance_mm)
@@ -88,6 +100,37 @@ def draw_layout(eng, path, size=900):
     dr.line([(ox, oy), (ox - lx * k * 0.45, oy - lz * k * 0.45)], fill=(110, 110, 110), width=1)
     dr.text((ox - lx * k * 0.45 - 190, oy - lz * k * 0.45 - 16), "specular reflection", fill=(130, 130, 130))
     dr.text((size + 10, 10), "Top view", fill=(230, 230, 230))
+    im.save(path)
+
+
+def draw_disc(path, preset, patches, size=900):
+    """The disc seen from its data side with several holograms where they are written: patches [(design, cloud,
+    label)]."""
+    from PIL import Image, ImageDraw
+    im = Image.new("RGB", (size, size), (18, 18, 22))
+    dr = ImageDraw.Draw(im)
+    c0, s = size / 2, size / LAYOUT_WIDTH_MM
+
+    def P(x, y):
+        return (c0 + x * s, c0 - y * s)
+
+    for r, col in ((60, (90, 90, 110)), (preset.outer_mm, (60, 60, 80)), (preset.inner_mm, (60, 60, 80)),
+                   (7.5, (90, 90, 110))):
+        dr.ellipse([P(-r, r), P(r, -r)], outline=col, width=2)
+    colours = ((255, 110, 110), (110, 200, 255), (140, 230, 120), (255, 200, 90), (220, 140, 255), (90, 230, 220),
+               (255, 150, 200), (200, 200, 200))
+    for k, (d, c, label) in enumerate(patches):
+        col = colours[k % len(colours)]
+        cx, cy = d.center_mm
+        step = max(1, c["xcr"].size // 4000)
+        X, Y = d.to_disc(cx + c["xcr"][::step], cy + c["ycr"][::step])
+        for x, y in zip(X, Y):
+            dr.point(P(x, y), fill=col)
+        lx, ly = d.to_disc(cx, cy + float(c["ycr"].max()) + 4.0)
+        dr.text(P(lx - 4, ly + 2), f"{k + 1} {label} ({clock_text(d.angle_deg)})", fill=col)
+    dr.text((10, 10), "Disc seen from the data side (recorded side towards you)", fill=(230, 230, 230))
+    dr.text((10, 30), f"{len(patches)} holograms: to view one, turn the disc until it is at 12 o'clock",
+            fill=(230, 230, 230))
     im.save(path)
 
 
@@ -204,6 +247,7 @@ def write_key(eng, meta, path, iso_path):
         disc = f"**blank {medium.label} {disc_txt}**"
         refuses = f"It refuses discs that are not blank or not {medium.label}."
         media_arg = by_hand = again = dimmer = ""
+    written_at = f" (it is written at {clock_text(d.angle_deg)})" if d.angle_deg % 360.0 else ""
     txt = f"""# Hologram on {medium.label}: burning and viewing
 
 Image: `{iso_name}` ({meta['sectors']} sectors, {it(meta['sectors'] * 2048 / 2**30, 2)} GiB, no file system).
@@ -211,7 +255,7 @@ SHA-256: `{meta.get('sha256', '')}`. Calibration: `{meta['geometry']['id']}`.
 
 ## What it contains
 
-{(lambda t: t[:1].upper() + t[1:])(meta.get('target_text', 'Wireframe'))}. The drawing covers {w:.0f} × {h:.0f} mm at 12 o'clock, from
+{(lambda t: t[:1].upper() + t[1:])(meta.get('target_text', 'Wireframe'))}. The drawing covers {w:.0f} × {h:.0f} mm at {clock_text(d.angle_deg)}, from
 {cy + c['ycr'].min():.0f} to {cy + c['ycr'].max():.0f} mm from the centre of the disc. Everything stands **behind** the disc, as
 behind a window: the nearest point at {near:.0f} mm, the farthest at {far:.0f} mm.
 
@@ -245,7 +289,7 @@ Binary-amplitude Fresnel hologram with horizontal parallax only, computed for λ
 ## How to view it
 
 - Dark room. Disc upright, preferably on a stand, **recorded side towards you**. Rotate it in its plane until
-  the hologram (a {w:.0f} mm zone that looks different, visible in normal light too) is **at the top, at 12 o'clock**.
+  the hologram (a {w:.0f} mm zone that looks different, visible in normal light too) is **at the top, at 12 o'clock**{written_at}.
 - Eyes at **{d.eye_distance_mm:.0f} mm**, in front of the hologram and at its height.
 - **Red point** source at **{d.lamp_angle_deg:.0f}° to your right** of the line of sight, at the same
   height, 0.5–1.5 m from the disc (design: {d.lamp_distance_mm:.0f} mm, that is {lx - cx:.0f} mm to the right and {lz:.0f} mm

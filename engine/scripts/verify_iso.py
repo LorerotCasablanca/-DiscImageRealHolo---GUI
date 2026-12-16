@@ -2,7 +2,8 @@
 
     python scripts/verify_iso.py --iso out/cubes/cubes_hologram.iso
 
-ECC blocks sampled from the file (inside the hologram's patch, and a few outside) go through the chain of
+ECC blocks sampled from the file (inside the hologram's patch, and a few outside; for an image of several holograms,
+realholo.multi, inside any of them) go through the chain of
 dvdgrating.dvd_chain (ID, IED, EDC, scrambler, PO, PI) for the medium the image is made for (the first byte of the
 sector ID is the medium's: realholo.media) and the exact EFMPlus modulator with DSV control (dvdgrating.efmplus), as
 a burner does. In the part of every sync frame that the image decides (chain.controlled_bytes):
@@ -48,11 +49,15 @@ def main():
         meta = json.load(fh)
     preset = preset_from_meta(meta)
     medium = medium_of(meta)
-    cloud = dict(np.load(os.path.join(base, meta.get("cloud", "cloud.npz"))))
-    patch = Patch(Design.from_json(meta["design"]), preset, cloud, say=lambda *_: None)
+    if meta.get("patches"):                                    # several holograms (realholo.multi): all their frames
+        frames = np.unique(np.concatenate([np.load(os.path.join(base, e["folder"], e.get("frame_numbers", "frames.npy")))
+                                           for e in meta["patches"]]))
+    else:
+        cloud = dict(np.load(os.path.join(base, meta.get("cloud", "cloud.npz"))))
+        frames = np.sort(Patch(Design.from_json(meta["design"]), preset, cloud, say=lambda *_: None).f)
     reader = IsoReader(a.iso, preset.psn_offset, background_q=dark_sector_q())
     rng = np.random.default_rng(a.seed)
-    mine = np.unique(patch.f // 416)
+    mine = np.unique(frames // 416)
     inside = np.sort(rng.choice(mine, min(a.blocks, mine.size), replace=False))
     last = meta["sectors"] // 16 - 1
     between = np.setdiff1d(np.arange(int(mine[0]), int(mine[-1]) + 1), mine)
@@ -68,7 +73,8 @@ def main():
         levels, _ = encode_recording_frames(rec)
         x = levels.astype(np.int8).reshape(416, 1488) * 2 - 1
         fb = rec.reshape(416, 91)
-        in_patch = np.isin(int(blk) * 416 + np.arange(416), patch.f)
+        in_patch = np.isin(int(blk) * 416 + np.arange(416), frames[np.searchsorted(frames, int(blk) * 416):
+                                                                   np.searchsorted(frames, (int(blk) + 1) * 416)])
         given_up = 0
         for k in range(416):
             kind = k % 26
