@@ -97,6 +97,21 @@ def test_burn_bar_shows_100_percent_when_the_burn_succeeds(app, tmp_path, monkey
         window.close()
 
 
+def test_sgd_groups_follow_the_initial_and_amplitude_passes(monkeypatch):
+    shown = []
+    monkeypatch.setattr(holo_job, "progress", lambda f, text: shown.append((f, text)))
+    t = holo_job.Tracker(holo_job.STAGES["patch-scene"], 4)
+    t.configure_passes(["--amp-iters", "4"], 4)
+    assert t.passes == 5
+    t.span = (0.25, 0.5)
+    for i in range(3):
+        t.group_progress(i, 2)
+    assert 0.25 < shown[0][0] < shown[1][0] < shown[2][0] < 0.5
+    assert "2 of 2 frame groups" in shown[-1][1]
+    t.configure_passes(["--iterations", "5"], 6)
+    assert t.passes == 6 and not t.group_work
+
+
 def test_simulation_progress(monkeypatch):
     shown = []
     monkeypatch.setattr(holo_job, "progress", lambda f, text: shown.append((round(f, 3), text)))

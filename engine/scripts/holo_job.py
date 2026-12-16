@@ -27,6 +27,7 @@ The request (UTF-8 JSON, written by the GUI):
                   recording frames; otherwise any overlap blocks the job.
 """
 import argparse
+from contextlib import ExitStack
 import datetime
 import glob
 import json
@@ -80,12 +81,28 @@ class Tracker:
     def __init__(self, stages, passes):
         self.stages = stages
         self.passes = max(int(passes or 1), 1)
+        self.group_work = 0
         self.engine = None
         self.sidecar_part = None
         self.fitted = None
         self.span = (0.0, 1.0)                   # the share of the whole job the stages fill (one of several patches)
         self.prefix = ""
         self.on_patch = None                     # after geometry, before pairing points/wires with frames
+
+    def configure_passes(self, args, passes):
+        self.passes = max(int(passes or 1), 1)
+        self.group_work = 0
+        if "--amp-iters" in args:
+            # SGD starts with a full Viterbi pass, then the amplitude passes, then per-group projections.
+            self.passes = 1 + int(args[args.index("--amp-iters") + 1])
+            options = dict(zip(args, args[1:]))
+            iterations = int(options.get("--complex-iters", 0)) + int(options.get("--intensity-iters", 6))
+            self.group_work = iterations + 1 if iterations else 0
+
+    def group_progress(self, done, total):
+        self.done = None  # the field evaluations in this phase are not more amplitude passes
+        fraction = (self.passes + self.group_work * done / max(1, total)) / (self.passes + self.group_work)
+        self.at("optimise", f"Optimising binary SGD: {done} of {total} frame groups", fraction)
 
     def at(self, stage, text, part=0.0):
         a, b = self.stages.get(stage, (0.0, 0.0))
@@ -164,7 +181,7 @@ def install_hooks(engine, scene, preview, t, mixture=None, usable=None):
         t.started, t.done, t.shown = now, self._passes, -1
         best = "" if self.best == math.inf else f"; best figure of merit {self.best:.4g}"
         t.at("optimise", f"Optimising: {self._passes} of at most {t.passes} passes done{pass_text()}{best}",
-             self._passes / t.passes)
+             self._passes / (t.passes + t.group_work))
         return stop
     stopping.EarlyStop.__init__ = stop_init
     stopping.EarlyStop.update = stop_update
@@ -177,7 +194,7 @@ def install_hooks(engine, scene, preview, t, mixture=None, usable=None):
         if tenth != t.shown:
             t.shown = tenth
             t.at("optimise", f"Optimising: pass {t.done + 1} of at most {t.passes}, {int(part * 100)}% of the "
-                             f"frames{pass_text()}", (t.done + part) / t.passes)
+                             f"frames{pass_text()}", (t.done + part) / (t.passes + t.group_work))
 
     def within_pass(args):
         # _field runs before the chunk: only earlier chunks are complete.
@@ -235,7 +252,8 @@ def install_hooks(engine, scene, preview, t, mixture=None, usable=None):
             hook(sc, "fit_scene", after=scene_side)
             hook(sc, "trace_scene", after=scene_size)
     if engine == "patch":
-        from realholo import engine as eng_mod, fit, wire
+        from realholo import engine as eng_mod, fit, sgd, wire
+        feed(sgd, "optimize", t.group_progress)
 
         def fitted(args, value):
             t.fitted = {"size_mm": round(float(value[0]), 3), "radius_mm": round(float(value[1]), 3)}
@@ -364,6 +382,8 @@ def compute(request_path, stop_file):
     cal = req["calibration"]
     os.makedirs(out, exist_ok=True)
     iso_path = os.path.join(out, name + ".iso")
+    if req.get("pictures") and (os.path.exists(iso_path) or os.path.exists(iso_path + ".json")):
+        return fail("A job already exists here. Choose a different name for the mixed disc.")
     for p in (iso_path + ".json", iso_path + ".json.part", iso_path):
         remove(p)
 
@@ -379,14 +399,22 @@ def compute(request_path, stop_file):
     os.environ["REALHOLO_CALIBRATIONS"] = table
     sys.path.insert(0, ROOT)
     sys.path.insert(0, HERE)
-    if req.get("patches"):
+    if req.get("patches") or req.get("pictures"):
         if engine != "patch":
             return fail("Several holograms on one disc need the patch engine.")
-        return compute_multi(req, stop_file, cal, preset_path, preview)
+        with ExitStack() as stack:
+            mix = None
+            if req.get("pictures"):
+                from mixed_disc import MixedDisc
+                from realholo import calibrations
+                mix = MixedDisc(req, calibrations.resolve(preset_path), stack, progress)
+            return compute_multi(req, stop_file, cal, preset_path, preview, mix)
 
     target = args[args.index("--target") + 1] if "--target" in args else ""
     scene = engine == "window" or target.lower().endswith(".xml")
     t = Tracker(STAGES["patch-scene" if engine == "patch" and scene else engine], req.get("passes"))
+    if engine == "patch":
+        t.configure_passes(args, req.get("passes"))
     t.at("setup", "Preparing the design" + (" (loading the path tracer)" if scene else ""))
     mixture = (req.get("parameters") or {}).get("classic_mix")
     if mixture and (engine != "patch" or not scene or cal["media"] != "dvd-r" or cal.get("twist_deg_per_mm")):
@@ -490,18 +518,15 @@ def release(t):
         pass
 
 
-def compute_multi(req, stop_file, cal, preset_path, preview):
+def compute_multi(req, stop_file, cal, preset_path, preview, mix=None):
     """Several holograms on one disc (realholo.multi): every patch computed on its own at its angle
     (make_cube_hologram.py --no-iso --angle, in <out>/<name>.holograms/NN), then one image of all of them."""
     import numpy as np
     from realholo import calibrations, multi
-    from realholo.config import Design, clock
-    from realholo.report import draw_disc
-    from realholo.simulate import montage
+    from realholo.config import clock
 
     out, name = os.path.abspath(req["out"]), req["name"]
-    iso_path = os.path.join(out, name + ".iso")
-    patches = req["patches"]
+    patches = req.get("patches", [])
     n = len(patches)
     priority = (req.get("parameters") or {}).get("hologram_priority") is True
     if (req.get("parameters") or {}).get("classic_mix"):
@@ -509,7 +534,8 @@ def compute_multi(req, stop_file, cal, preset_path, preview):
     scenes = [str(dict(zip(a, a[1:])).get("--target", "")).lower().endswith(".xml")
               for a in ([str(x) for x in p.get("args", [])] for p in patches)]
     t = Tracker(STAGES["patch"], 1)
-    install_hooks("patch", any(scenes), preview, t)
+    if patches:
+        install_hooks("patch", any(scenes), preview, t)
     preset = calibrations.resolve(preset_path)
     root = os.path.join(out, name + ".holograms")
     if os.path.isdir(root):
@@ -518,6 +544,8 @@ def compute_multi(req, stop_file, cal, preset_path, preview):
     taken = np.zeros(preset.total_sectors * multi.FRAMES_PER_SECTOR, dtype=np.uint8)
     overlaps, parts, infos = [], [], []
     span = 1.0 if preview else STAGES["patch"]["optimise"][1]
+    patch_start = 0.35 if mix and mix.dds and preview else 0
+    patch_end = span * 0.65 if mix and mix.dds and not preview else span
     t0 = time.time()
     for i, p in enumerate(patches):
         label = str(p.get("label") or f"Hologram {i + 1}")
@@ -527,12 +555,15 @@ def compute_multi(req, stop_file, cal, preset_path, preview):
         os.makedirs(folder, exist_ok=True)
         stages = STAGES["patch-scene" if scenes[i] else "patch"]
         t.stages = {k: (a / span, b / span) for k, (a, b) in stages.items() if b <= span + 1e-9}
-        t.span = (span * i / n, span * (i + 1) / n)
+        length = (patch_end - patch_start) / n
+        t.span = (patch_start + length * i, patch_start + length * (i + 1))
         t.prefix = f"Hologram {i + 1} of {n} ({label}, {where}): "
-        t.passes = max(int(p.get("passes") or 1), 1)
+        t.configure_passes(p.get("args", []), p.get("passes"))
         t.engine, t.fitted, t.done = None, None, None
 
         def claim(eng, i=i, label=label, where=where):
+            if mix:
+                mix.layer.check(eng.f, f"{label} ({where})")
             keep, shared = multi.claim_frames(taken, eng.f, i + 1)
             infos[i].update(frame_count=eng.F, shared=shared)
             if not shared:
@@ -583,30 +614,56 @@ def compute_multi(req, stop_file, cal, preset_path, preview):
         release(t)
         parts.append(multi.load_part(folder, label))
 
+    if mix and not preview:
+        mix.prepare(patch_end if n else 0, span)
+    return assemble_disc(req, preset, infos, parts, overlaps, t0, mix)
+
+
+def assemble_disc(req, preset, infos, parts, overlaps, t0, mix=None):
+    """Render one layout and publish one image using the prepared picture layer and disjoint patches."""
+    import numpy as np
+    from realholo import multi
+    from realholo.config import Design
+    from realholo.report import draw_disc
+    from realholo.simulate import montage
+
+    cal, name, out = req["calibration"], req["name"], os.path.abspath(req["out"])
+    root = os.path.join(out, name + ".holograms")
+    iso_path = os.path.join(out, name + ".iso")
     # one drawing of the disc with every hologram, and the patches' target views one under the other
     drawn = []
-    for i in range(n):
-        folder = os.path.join(out, infos[i]["folder"])
+    for info in infos:
+        folder = os.path.join(out, info["folder"])
         with open(os.path.join(folder, "design.json"), encoding="utf-8") as fh:
             d = Design.from_json(json.load(fh))
-        drawn.append((d, dict(np.load(os.path.join(folder, "cloud.npz"))), infos[i]["label"]))
+        drawn.append((d, dict(np.load(os.path.join(folder, "cloud.npz"))), info["label"]))
+    os.makedirs(root, exist_ok=True)
     layout = os.path.join(name + ".holograms", "layout.png")
     draw_disc(os.path.join(out, layout), preset, drawn)
     targets = [os.path.join(out, x["folder"], "target_views.png") for x in infos]
     target = os.path.join(name + ".holograms", "target_views.png")
-    montage([p for p in targets if os.path.isfile(p)], os.path.join(out, target), 1)
-    previews = {"layout": layout, "target": target}
-    t.stages, t.span, t.prefix, t.on_patch = STAGES["patch"], (0.0, 1.0), "", None
-    if preview:
+    previews = {"layout": layout}
+    if targets:
+        montage([p for p in targets if os.path.isfile(p)], os.path.join(out, target), 1)
+        previews["target"] = target
+    if mix:
+        mix.draw(os.path.join(out, layout), previews)
+        req.setdefault("app_job", {}).update(mode="mixed", effect="mixed", engine="realholo + pictures")
+        req.setdefault("placement", {})["pictures"] = [item["placement"] for item in mix.items]
+        req.setdefault("parameters", {})["pictures"] = [
+            dict(item["parameters"], mode=item["mode"], effect=item["effect"], images=len(item["inputs"]))
+            for item in mix.items]
+    if req.get("preview"):
         progress(1.0, "Preview ready")
         result({"preview": True, "patches": infos, "overlaps": overlaps,
                 "previews": {k: os.path.join(out, v) for k, v in previews.items()},
                 "seconds": round(time.time() - t0, 1)})
         return 0
     part = iso_path + ".json.part"
-    mids = parts[0].meta.get("media_ids") or cal.get("mids") or []
+    mids = (parts and parts[0].meta.get("media_ids")) or cal.get("mids") or []
+    t = Tracker(STAGES["patch"], 1)
     meta = multi.compose(iso_path, parts, preset, extra={"media": cal["media"], "media_ids": mids}, sidecar=part,
-                         say=say, stage=t.at)
+                         say=say, stage=t.at, pictures=mix.layer if mix else None)
     return finish(req, cal, iso_path, meta, previews, part, t0,
                   {"fitted": None, "box_canvas_mm": None, "design": None, "reserved_box_mm": None, "patches": infos,
                    "overlaps": overlaps})

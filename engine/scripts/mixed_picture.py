@@ -15,7 +15,7 @@ from discholo.mixed_geometry import overlaps
 from classic.dis_classic.compose import GENERATION_CANVAS_PX, collage_layers, compose_collage
 from classic.dis_classic.layout import PAYLOAD_CHANNEL_CENTRES
 from classic.dis_classic.raster import RasterImage, SampleWorkspace
-from classic.dis_classic.tone import BLACK_SCRAMBLED_BYTE, WHITE_SCRAMBLED_BYTE, PHOTO, ToneMapper
+from classic.dis_classic.tone import BLACK_SCRAMBLED_BYTE, WHITE_SCRAMBLED_BYTE, PHOTO, ToneMapper, ToneProfile
 from classic.dis_classic.writer import ensure_free_space
 
 
@@ -36,18 +36,18 @@ def reserved_box(eng):
 
 
 class MixedPicture:
-    def __init__(self, spec, eng, usable, *, canvas_px=GENERATION_CANVAS_PX):
+    def __init__(self, spec, eng, usable, *, canvas_px=GENERATION_CANVAS_PX, reserve_patch=True):
         self.layers = spec["photos"]
         paths = [p["file"] for p in self.layers]
         collage_layers({"layers": self.layers}, len(paths))
-        self.box = reserved_box(eng)
+        self.box = reserved_box(eng) if reserve_patch else None
         self.bounds = []
         for path, p in zip(paths, self.layers):
             with Image.open(path) as im:
                 h = p["width_mm"] * im.height / im.width
             if not math.isclose(h, p["height_mm"], abs_tol=0.002) or h > 120.002:
                 raise ValueError(f"{path}: image dimensions changed; import it again.")
-            if overlaps(p, self.box) and spec["priority"] is not True:
+            if self.box is not None and overlaps(p, self.box) and spec["priority"] is not True:
                 raise ValueError(f"{Path(path).name} overlaps the measured hologram area. Move the photo or enable "
                                  "'Give hologram priority'.")
             t = math.radians(p["rotation_deg"])
@@ -55,7 +55,9 @@ class MixedPicture:
             a, b = abs(w * math.cos(t)) + abs(h * math.sin(t)), abs(w * math.sin(t)) + abs(h * math.cos(t))
             self.bounds.append((p["x_mm"] - a, p["x_mm"] + a, p["y_mm"] - b, p["y_mm"] + b))
         self.raster = RasterImage(compose_collage(paths, self.layers, eng.preset.outer_mm, canvas_px))
-        self.tone = ToneMapper(PHOTO)
+        profile = ToneProfile(**spec["tone"]) if "tone" in spec else PHOTO
+        profile.validate()
+        self.tone = ToneMapper(profile)
         self.usable = usable
         self.painted = 0
         self.workspace = SampleWorkspace(32 * 2048)
@@ -77,14 +79,16 @@ class MixedPicture:
             candidate |= (sx >= x0-margin) & (sx <= x1+margin) & (sy >= y0-margin) & (sy <= y1+margin)
         active = sectors[candidate]
         offsets = PAYLOAD_CHANNEL_CENTRES[:2048]
-        x0, x1, y0, y1 = self.box
         for start in range(0, len(active), 32):
             lba = active[start:start+32]
             bits = lba[:, None] * BITS_PER_SECTOR + offsets
             r, phi = spiral.locate(bits.ravel() * eng.t_mm)
             x, y = r * np.sin(phi), r * np.cos(phi)
             lum, alpha = self.raster.sample_disc(x, y, eng.preset.outer_mm, workspace=self.workspace)
-            mask = (alpha > 0) & ~((x >= x0) & (x <= x1) & (y >= y0) & (y <= y1))
+            mask = alpha > 0
+            if self.box is not None:
+                x0, x1, y0, y1 = self.box
+                mask &= ~((x >= x0) & (x <= x1) & (y >= y0) & (y <= y1))
             row, col = np.nonzero(mask.reshape(-1, 2048))
             selected = lba[row]
             white = self.tone.white_for_writer(lum[mask], selected * 2048 + col)

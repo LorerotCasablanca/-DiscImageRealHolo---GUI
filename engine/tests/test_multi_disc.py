@@ -56,6 +56,40 @@ def test_priority_reserves_triple_overlap_for_first_owner():
     assert not keep.any() and shared == {1: 1, 2: 1, 3: 1}
 
 
+def test_mixed_picture_keeps_payload_bytes_and_steering_out_of_its_frames(tmp_path):
+    from dvdgrating import dvd_chain
+    from dvdgrating.geometry import DiscPreset, Spiral
+    from dvdgrating.holo import rows
+
+    preset = DiscPreset("tiny", 24, 58, 512)
+    pictures = multi.Pictures(preset, [(-5, 5, 30, 50)])
+    frames = pictures.protected.reshape(-1, 26)
+    sector = np.flatnonzero(frames[:, 0])[0]
+    with pytest.raises(ValueError, match="overlaps"):
+        pictures.check(np.array([sector * 26]), "Conflicting patch")
+    plan = multi.po_plan([], preset, Spiral(preset), preset.total_sectors, pictures.boxes)
+    solved, _ = rows.row_frames(plan)
+    assert not pictures.protected[solved].any()
+
+    base = tmp_path / "base.iso"
+    iso = tmp_path / "mixed.iso"
+    masks = dvd_chain.SCRAMBLER_MASKS[((np.arange(512) + preset.psn_offset) >> 4) & 15]
+    raw = masks ^ 0xA5
+    raw[sector, 0] = masks[sector, 0] ^ 0x92
+    raw.tofile(base)
+    patch = part("patch", [0])
+    patch.data.fill(0x77)
+    with base.open("rb") as pictures.dds:
+        multi.write_iso(iso, [patch], preset, 512, pictures=pictures)
+    assert multi.picture_digest(iso, pictures.protected) == multi.picture_digest(base, pictures.protected)
+    result = np.fromfile(iso, np.uint8).reshape(512, -1) ^ masks
+    assert result[0, 0] == 0x77 and result[sector, 0] == 0x92
+    raw[0, 0] ^= 1
+    raw.tofile(base)
+    with base.open("rb") as pictures.dds, pytest.raises(ValueError, match="outside"):
+        multi.write_iso(iso, [patch], preset, 512, pictures=pictures)
+
+
 def test_clipping_keeps_frame_geometry_aligned_and_rejects_full_coverage():
     from realholo.engine import Patch
     patch = Patch.__new__(Patch)

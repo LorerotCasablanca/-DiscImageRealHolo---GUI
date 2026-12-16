@@ -12,6 +12,7 @@ lower-priority patch pairs its points with frames. Each hologram is seen as a si
 is at 12 o'clock. A hologram half a turn away from the one being looked at sends its conjugate image towards the
 eyes (faint, inverted in depth); one a quarter of a turn away diffracts up and down and is not seen.
 """
+import hashlib
 import json
 import os
 import shutil
@@ -20,6 +21,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from dvdgrating import dvd_chain
 from dvdgrating.geometry import Spiral, preset_to_meta
 from dvdgrating.holo import rows
 from dvdgrating.holo.channel import FRAMES_PER_SECTOR
@@ -133,7 +135,63 @@ def sectors(parts, preset, spiral, extra_mm=0.5):
     return max(iso.sectors_for(p.f.max(), p.r_max, preset, spiral, extra_mm) for p in parts)
 
 
-def write_iso(path, parts, preset, total, say=print, progress=None):
+PAYLOAD_KIND = np.nonzero(iso.PAYLOAD_OF >= 0)[0]
+
+
+def picture_frames(boxes, preset):
+    """Protect whole sync frames, including edge frames and a guard strip outside the pictures."""
+    return rows.busy(boxes, preset, Spiral(preset), preset.total_sectors * FRAMES_PER_SECTOR, rows.DARK_MARGIN_MM)
+
+
+def payload_mask(protected, s0, s1):
+    return protected.reshape(-1, FRAMES_PER_SECTOR)[s0:s1, PAYLOAD_KIND]
+
+
+def picture_digest(path, protected):
+    """Hash just the reserved user bytes, in physical order, independently of steering and patch contents."""
+    digest = hashlib.sha256()
+    total = protected.size // FRAMES_PER_SECTOR
+    if os.path.getsize(path) != 2048 * total:
+        raise ValueError("Wrong size for the mixed DVD image.")
+    with open(path, "rb") as fh:
+        for s0 in range(0, total, iso.SECTORS_PER_WRITE):
+            s1 = min(total, s0 + iso.SECTORS_PER_WRITE)
+            buf = np.fromfile(fh, dtype=np.uint8, count=(s1 - s0) * 2048).reshape(-1, 2048)
+            digest.update(buf[payload_mask(protected, s0, s1)])
+    return digest.hexdigest()
+
+
+class Pictures:
+    """Picture payloads in the same calibrated spiral as the patches. DDS supplies P bytes, not a second track."""
+    def __init__(self, preset, boxes):
+        self.preset, self.spiral = preset, Spiral(preset)
+        self.t_mm = preset.channel_bit_nm * 1e-6
+        self.boxes = boxes
+        self.protected = picture_frames(boxes, preset)
+        self.digest = hashlib.sha256()
+        self.dds = self.classic = None
+
+    def check(self, frames, label):
+        if self.protected[frames].any():
+            raise ValueError(f"{label} overlaps the recording area of a picture. Move or shrink one of them.")
+
+    def paint(self, buf, s0):
+        s1 = s0 + len(buf)
+        mask = payload_mask(self.protected, s0, s1)
+        if self.dds is not None:
+            base = np.fromfile(self.dds, dtype=np.uint8, count=buf.size).reshape(buf.shape)
+            buf[mask] = base[mask]
+            # If the two physical mappings disagree, never silently discard a carrier outside the reservation.
+            psn = np.arange(s0, s1) + self.preset.psn_offset
+            base ^= dvd_chain.SCRAMBLER_MASKS[(psn >> 4) & 15]
+            if np.any((base != 0xA5) & ~mask):
+                raise ValueError("DDS wrote outside the reserved picture frames. Check placement and calibration.")
+        if self.classic is not None:
+            self.classic.paint(buf, s0, self)
+        self.digest.update(buf[mask])
+
+
+def write_iso(path, parts, preset, total, say=print, progress=None, pictures=None):
     """The image: the dark filler everywhere, every patch's frames with their bytes (read from disk in order)."""
     t0 = time.time()
     psn_off = preset.psn_offset
@@ -142,6 +200,8 @@ def write_iso(path, parts, preset, total, say=print, progress=None):
         for s0 in range(0, total, iso.SECTORS_PER_WRITE):
             s1 = min(total, s0 + iso.SECTORS_PER_WRITE)
             buf = iso.background(psn_off, s0, s1)
+            if pictures is not None:
+                pictures.paint(buf, s0)
             for lba, kind, by in src:
                 i0, i1 = np.searchsorted(lba, [s0, s1])
                 if i1 > i0:
@@ -154,15 +214,16 @@ def write_iso(path, parts, preset, total, say=print, progress=None):
     return total
 
 
-def po_plan(parts, preset, spiral, total):
+def po_plan(parts, preset, spiral, total, picture_boxes=()):
     """rows.plan with every patch's box in its own frame."""
-    return rows.plan([p.box for p in parts], preset, spiral, total, theta_ref=[p.design.theta_ref for p in parts])
+    return rows.plan([p.box for p in parts] + list(picture_boxes), preset, spiral, total,
+                     theta_ref=[p.design.theta_ref for p in parts] + [0.0] * len(picture_boxes))
 
 
-def steer_iso(path, parts, preset, spiral, total, say=print, progress=None):
+def steer_iso(path, parts, preset, spiral, total, say=print, progress=None, pictures=None):
     """PO steering of every ECC block any patch touches: the free rows away from all the patches, the PO frames
     inside them steered to their searched bytes."""
-    plan = po_plan(parts, preset, spiral, total)
+    plan = po_plan(parts, preset, spiral, total, pictures.boxes if pictures is not None else ())
     fs, bs = [], []
     for p in parts:
         sel = p.f % FRAMES_PER_SECTOR >= 24
@@ -171,6 +232,8 @@ def steer_iso(path, parts, preset, spiral, total, say=print, progress=None):
     po_f, po_b = np.concatenate(fs), np.concatenate(bs)
     o = np.argsort(po_f, kind="stable")
     blocks = np.unique(np.concatenate([np.unique(p.f // FRAMES_PER_BLOCK) for p in parts]))
+    if pictures is not None and np.any(plan["m"][blocks] < rows.NPO):
+        raise ValueError("Too few free rows for hologram parity. Move the pictures apart or make them smaller.")
     return iso.steer_file(path, plan, po_f[o], po_b[o], blocks, preset.psn_offset, say, progress=progress)
 
 
@@ -196,7 +259,7 @@ def write_sidecar(path, parts, preset, total, extra=None, base=None):
         "sectors": int(total),
         "target_kind": "multi",
         "target_text": f"{len(parts)} holograms ({text})",
-        "patch_lba": [min(e["patch_lba"][0] for e in entries), max(e["patch_lba"][1] for e in entries)],
+        "patch_lba": [min(e["patch_lba"][0] for e in entries), max(e["patch_lba"][1] for e in entries)] if entries else None,
         "frames": int(sum(e["frames"] for e in entries)),
         "points": int(sum(e.get("points", 0) for e in entries)),
         "pairs": int(sum(e.get("pairs", 0) for e in entries)),
@@ -210,27 +273,42 @@ def write_sidecar(path, parts, preset, total, extra=None, base=None):
     return meta
 
 
-def compose(iso_path, parts, preset, extra=None, sidecar=None, say=print, stage=None):
+def compose(iso_path, parts, preset, extra=None, sidecar=None, say=print, stage=None, pictures=None):
     """Write the image of several patches, steer it, hash it and write its sidecar (iso_path + '.json', or sidecar).
     stage(name, text, part): progress of the steps image, steer, hash. Returns the sidecar's contents."""
     def at(name, text, part=0.0):
         if stage is not None:
             stage(name, text, part)
-    check(parts, preset)
+    if parts or pictures is None:
+        check(parts, preset)
+    if pictures is not None:
+        if pictures.preset != preset or not pictures.boxes:
+            raise ValueError("Missing picture areas or mismatched DVD calibration.")
+        for p in parts:
+            pictures.check(p.f, p.label)
     spiral = Spiral(preset)
-    total = sectors(parts, preset, spiral)
+    total = preset.total_sectors if pictures is not None else sectors(parts, preset, spiral)
     folder = os.path.dirname(os.path.abspath(iso_path))
     free = shutil.disk_usage(folder).free
     if free < total * 2048 + (64 << 20):
         raise OSError(f"Not enough free space in {folder}: {total * 2048:,} bytes needed, {free:,} available.")
     at("image", f"Writing the disc image ({len(parts)} holograms)")
-    write_iso(iso_path, parts, preset, total, say=say,
+    write_iso(iso_path, parts, preset, total, say=say, pictures=pictures,
               progress=lambda done, n: at("image", f"Writing the disc image: {done:,} / {n:,} sectors", done / n))
-    at("steer", "Steering the PO parity of the image")
     extra = dict(extra or {})
-    extra["po_steering"] = steer_iso(iso_path, parts, preset, spiral, total, say=say,
-                                     progress=lambda done, n: at("steer", "Steering the PO parity of the image",
-                                                                 done / n))
+    if parts:
+        at("steer", "Steering the PO parity of the image")
+        extra["po_steering"] = steer_iso(iso_path, parts, preset, spiral, total, say=say, pictures=pictures,
+                                         progress=lambda done, n: at("steer", "Steering the PO parity of the image",
+                                                                     done / n))
+    if pictures is not None:
+        at("hash", "Verifying the protected picture bytes after composition")
+        digest = pictures.digest.hexdigest()
+        if digest != picture_digest(iso_path, pictures.protected):
+            raise ValueError("The mixed image changed protected picture bytes during composition.")
+        extra.update(kind="Mixed DVD-R", target_text=f"{len(parts)} holograms and {len(pictures.boxes)} pictures",
+                     background="Dark filler outside protected pictures and patch frames, except parity steering rows.",
+                     picture_boxes_mm=pictures.boxes, picture_sha256=digest)
     say("hashing the image ...")
     extra["sha256"] = iso.file_sha256(iso_path, progress=lambda done, n: at(
         "hash", f"Checking the image (SHA-256): {done / 1e9:.2f} / {n / 1e9:.2f} GB", done / n))
