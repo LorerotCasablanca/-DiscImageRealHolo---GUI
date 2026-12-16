@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, 
                                QPushButton, QSpinBox, QTextBrowser, QVBoxLayout, QWidget)
 
 from ..assistant import docs_context, imagegen, load_settings, ollama_client, save_settings
+from ..eta import Eta
 from ..tasks import WorkerTask
 from .widgets import ImageView, StatusDot
 
@@ -652,6 +653,9 @@ class ImageDock(QDockWidget):
         self.progress = QProgressBar()
         self.progress.setRange(0, 1000)
         self.progress.setValue(0)
+        self.eta = Eta(min_seconds=6.0)
+        self._eta_timer = QTimer(self)
+        self._eta_timer.timeout.connect(self._show_eta)
         lay.addWidget(self.progress)
         self.stage = QLabel("Describe a picture and press Generate.")
         self.stage.setWordWrap(True)
@@ -751,6 +755,9 @@ class ImageDock(QDockWidget):
         self.task = task
         self._clock = time.monotonic()
         self.progress.setValue(0)
+        self.progress.setFormat("%p%")
+        self.eta.reset()
+        self._eta_timer.start(1000)
         self.stage.setText("Starting...")
         self.generate_button.setEnabled(False)
         self.cancel_button.setEnabled(True)
@@ -759,8 +766,14 @@ class ImageDock(QDockWidget):
 
     def _progress(self, fraction, text):
         self.progress.setValue(int(max(0.0, fraction) * 1000))
+        self.eta.update(fraction)
+        self._show_eta()
         if text:
             self.stage.setText(text)
+
+    def _show_eta(self):
+        left = self.eta.text() if self.task is not None else ""
+        self.progress.setFormat(f"%p%  \u00b7  {left}" if left else "%p%")
 
     def _log(self, line):
         if "|" not in line and not line.startswith("> "):
@@ -768,6 +781,8 @@ class ImageDock(QDockWidget):
 
     def _done(self, status, message, out, raw, layout, guide):
         self.task = None
+        self._eta_timer.stop()
+        self.progress.setFormat("%p%")
         self.generate_button.setEnabled(True)
         self.cancel_button.setEnabled(False)
         shape, background, (inner, outer) = layout

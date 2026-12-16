@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (QButtonGroup, QComboBox, QFileDialog, QFormLayout
 
 from .. import calibration as cal
 from .. import hardware, paths
+from ..eta import Eta
 from ..tasks import WorkerTask
 from .disc_canvas import DiscCanvas, PlacementEditor
 from .widgets import ImageView, LogView, StatusDot, show_tutorial
@@ -316,6 +317,7 @@ class ComputeTab(QWidget):
         self.cancel_btn.clicked.connect(self.cancel)
         self.progress = QProgressBar()
         self.progress.setRange(0, 1000)
+        self.eta = Eta()
         self.stage = QLabel()
         self.stage.setWordWrap(True)
         self.problems = QLabel()
@@ -571,6 +573,7 @@ class ComputeTab(QWidget):
         self.task.finished.connect(lambda status, msg: self._done(p, status, msg))
         self.progress.setValue(0)
         self.progress.setFormat("")
+        self.eta.reset()
         self.finishing = False
         self._stage_text = "Starting..."
         self.stage.setText(self._stage_text)
@@ -622,6 +625,7 @@ class ComputeTab(QWidget):
             self.stage.setText(f"{title}: " + {"done": "done.", "cancelled": "cancelled."}.get(status, msg))
             self.progress.setRange(0, 1000)
             self.progress.setValue(1000 if status == "done" else 0)
+            self.progress.setFormat("%p%")
             if status == "done" and on_result:
                 on_result(t.result_data or {})  # may start the next check or the computation
             self.update_state()
@@ -629,6 +633,8 @@ class ComputeTab(QWidget):
         self._stage_text = f"{title}..."
         self.stage.setText(self._stage_text)
         self.progress.setValue(0)
+        self.progress.setFormat("")
+        self.eta.reset()
         self.started = time.monotonic()
         self.timer.start(1000)
         self.work_started.emit()
@@ -642,17 +648,21 @@ class ComputeTab(QWidget):
         else:
             self.progress.setRange(0, 1000)
             self.progress.setValue(int(fraction * 1000))
+            self.eta.update(fraction)
         if text:
             if getattr(self, "finishing", False) and text.startswith("Optimising"):
                 text = "Finish requested, completing the current pass. " + text
             self._stage_text = text
-            self._tick()
+        self._tick()
 
     def _tick(self):
         if self.started is None:
             return
         el = int(time.monotonic() - self.started)
-        self.stage.setText(f"{getattr(self, '_stage_text', 'Working')}  ({el // 60}:{el % 60:02d} elapsed)")
+        left = self.eta.text()
+        self.progress.setFormat(f"%p%  \u00b7  {left}" if left else "%p%")
+        self.stage.setText(f"{getattr(self, '_stage_text', 'Working')}  ({el // 60}:{el % 60:02d} elapsed"
+                           + (f", {left}" if left else "") + ")")
 
     def _done(self, panel, status, message):
         self.timer.stop()
@@ -662,6 +672,7 @@ class ComputeTab(QWidget):
             status, message = "failed", "The worker exited without reporting a completed job. See the log."
         self._stage_text = ""
         self.progress.setRange(0, 1000)
+        self.progress.setFormat("%p%")
         if status == "done":
             self.progress.setValue(1000)
             sidecar = panel.finished(task.result_data or {})

@@ -310,8 +310,9 @@ def candidates(scene, m, design, P_probe_d, eyes_x, spp=4, max_delta=8, d_max=No
 
 
 def evaluate(scene, m, design, P_d, eyes_x, spp=16, n_amp=1, max_bounces=6, max_delta=8, channel="r", seed=2,
-             say=print):
-    """(L, V) (N, K): radiance of every point towards every eye and the share of its paths that see it."""
+             say=print, progress=None):
+    """(L, V) (N, K): radiance of every point towards every eye and the share of its paths that see it.
+    progress(done, K), if supplied, is called after every eye position."""
     D = design.eye_distance_mm
     ch = CHANNELS[channel]
     integrator = mi.load_dict({"type": "path", "max_depth": int(max_bounces), "hide_emitters": True})
@@ -353,6 +354,8 @@ def evaluate(scene, m, design, P_d, eyes_x, spp=16, n_amp=1, max_bounces=6, max_
             del found, opl, beta, si, wo, pdf, amp, sampler
         if k == 0 or (k + 1) % max(1, K // 4) == 0 or k + 1 == K:
             say(f"  eye {k + 1}/{K} ({xe:+.1f} mm): {time.time() - t0:.0f} s")
+        if progress is not None:
+            progress(k + 1, K)
     dr.flush_malloc_cache()
     return L, V
 

@@ -32,6 +32,7 @@ import glob
 import json
 import math
 import os
+import re
 import runpy
 import sys
 import time
@@ -188,6 +189,20 @@ def install_hooks(engine, scene, preview, t, mixture=None, usable=None):
 
     hook(iso, "file_sha256", stage("hash", "Checking the image (SHA-256)"))
 
+    def feed(owner, name, report):
+        """Hand owner.name a progress(done, total) callback unless its caller passes one."""
+        original = getattr(owner, name)
+
+        def wrapper(*args, **kw):
+            kw.setdefault("progress", report)
+            return original(*args, **kw)
+        wrapper.__wrapped__ = original
+        wrapper.__name__ = getattr(original, "__name__", name)
+        setattr(owner, name, wrapper)
+
+    feed(iso, "file_sha256", lambda done, n: t.at("hash", f"Checking the image (SHA-256): {done / 1e9:.2f} / "
+                                                          f"{n / 1e9:.2f} GB", done / max(n, 1)))
+
     def redirect(module):
         original = module.write_sidecar
 
@@ -200,6 +215,8 @@ def install_hooks(engine, scene, preview, t, mixture=None, usable=None):
         from realholo import scene as sc
         name = "trace_window" if engine == "window" else "trace_scene"
         hook(sc, name, stage("trace", "Path tracing the scene from the eye positions"))
+        feed(sc, "evaluate", lambda k, n: t.at("trace", f"Path tracing the scene: eye position {k} of {n}",
+                                               0.15 + 0.85 * k / max(n, 1)))
         if engine == "patch":
             import numpy as np
 
@@ -254,6 +271,11 @@ def install_hooks(engine, scene, preview, t, mixture=None, usable=None):
             iso.write_iso = mixed_write
         hook(iso, "write_iso", stage("image", "Writing the mixed DVD image" if mixture else "Writing the disc image"))
         hook(iso, "steer_iso", stage("steer", "Steering the PO parity of the image"))
+        if not mixture:
+            feed(iso, "write_iso", lambda done, n: t.at("image", f"Writing the disc image: {done:,} / {n:,} sectors",
+                                                        done / max(n, 1)))
+        feed(iso, "steer_iso", lambda done, n: t.at("steer", f"Steering the PO parity: {done:,} / {n:,} ECC blocks",
+                                                    done / max(n, 1)))
         redirect(iso)
     else:
         from realholo import disc, disc_iso
@@ -601,6 +623,79 @@ def stack_labelled(paths, labels, out):
     m.save(out)
 
 
+class SimProgress:
+    """The simulation's progress, for the bar: patch holograms through realholo.simulate.render (simulate_eye.py's
+    stills, head movement and LED), whole-disc windows from simulate_window.py's "eye ... mm: N %" lines."""
+    EYE = re.compile(r"^\s*eye ([+-]?\d+(?:\.\d+)?) mm: (\d+) %")
+    EYE_DONE = re.compile(r"^\s*eye ([+-]?\d+(?:\.\d+)?) mm: \d+ tiles")
+    EYES = re.compile(r"^image .* eyes \[(.*)\]")
+
+    def __init__(self, eyes, led):
+        n = len(eyes.split(",")) if eyes else 3
+        # cost of simulate_eye.py's render calls: stills (every turn), 7 head positions and the LED (one turn in 4)
+        self.plan = [float(n), 7 / 4] + ([8 / 4] if led else [])
+        self.begin(0.0, 1.0, "")
+
+    def begin(self, base, span, text):
+        self.base, self.span, self.text = base, span, text
+        self.call, self.shown, self.eyes, self.seen = 0, -1.0, 1, []
+
+    def report(self, part, detail):
+        f = self.base + self.span * min(max(part, 0.0), 1.0)
+        if f >= self.shown + 0.002:
+            self.shown = f
+            progress(f, f"{self.text}Simulating what the eyes see: {detail}")
+
+    def wrap(self, render):
+        def tracked(engine, levels, eye_dx=(0.0,), *args, **kw):
+            k = min(self.call, len(self.plan) - 1)
+            self.call += 1
+            before, total = sum(self.plan[:k]), sum(self.plan)
+            what = ("still views", "head movement", "LED")[min(k, 2)]
+
+            def step(done, n):
+                self.report((before + self.plan[k] * done / max(n, 1)) / total, f"{what}, {done} of {n}")
+            kw.setdefault("progress", step)
+            return render(engine, levels, eye_dx, *args, **kw)
+        tracked.__wrapped__ = render
+        return tracked
+
+    def line(self, text):
+        m = self.EYES.match(text)
+        if m:
+            self.eyes = max(1, len([v for v in m.group(1).split(",") if v.strip()]))
+            return
+        m = self.EYE.match(text) or self.EYE_DONE.match(text)
+        if not m:
+            return
+        eye = m.group(1)
+        if eye not in self.seen:
+            self.seen.append(eye)
+        i = self.seen.index(eye)
+        part = 1.0 if m.re is self.EYE_DONE else int(m.group(2)) / 100
+        self.report((i + part) / self.eyes, f"eye {i + 1} of {self.eyes}, {int(part * 100)}%")
+
+
+class LineWatch:
+    """sys.stdout that also hands every complete line to watch(line), except the job's own @ lines."""
+    def __init__(self, stream, watch):
+        self.stream, self.watch, self.rest = stream, watch, ""
+
+    def write(self, s):
+        n = self.stream.write(s)
+        *lines, self.rest = (self.rest + s).split("\n")
+        for line in lines:
+            if not line.startswith("@"):
+                self.watch(line)
+        return n
+
+    def flush(self):
+        self.stream.flush()
+
+    def __getattr__(self, name):
+        return getattr(self.stream, name)
+
+
 def simulate(sidecar, eyes, led=False):
     with open(sidecar, encoding="utf-8") as fh:
         meta = json.load(fh)
@@ -613,6 +708,12 @@ def simulate(sidecar, eyes, led=False):
     sys.path.insert(0, HERE)
     base = os.path.dirname(os.path.abspath(iso_path))
     order = ("sim_stereo.png", "sim_views.png", "sim_whole.png")
+    track = SimProgress(eyes, led and not window)
+    if window:
+        sys.stdout = LineWatch(sys.stdout, track.line)
+    else:
+        from realholo import simulate as sim_mod
+        sim_mod.render = track.wrap(sim_mod.render)
 
     def run(folder, extra, text):
         before = {p: os.path.getmtime(p) for p in glob.glob(os.path.join(folder, "sim_*.png"))}
@@ -634,7 +735,8 @@ def simulate(sidecar, eyes, led=False):
         firsts, labels = [], []
         for i, e in enumerate(entries):
             text = f"Hologram {i + 1} of {len(entries)} ({e.get('label')}, {e.get('clock')}): "
-            progress(-1, text + "simulating what the eyes see (this can take several minutes)")
+            progress(i / len(entries), text + "simulating what the eyes see (this can take several minutes)")
+            track.begin(i / len(entries), 1 / len(entries), text)
             folder = os.path.join(base, e["folder"])
             made = run(folder, ["--meta", os.path.join(folder, "patch.json")], text)
             images += made
@@ -648,7 +750,7 @@ def simulate(sidecar, eyes, led=False):
             stack_labelled(firsts, labels, combined)
             images.insert(0, combined)
     else:
-        progress(-1, "Simulating what the eyes see (this can take several minutes)")
+        progress(0.0, "Simulating what the eyes see (this can take several minutes)")
         images = run(base, [], "")
     progress(1.0, "Simulation done")
     result({"images": images})

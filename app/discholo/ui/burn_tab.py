@@ -5,13 +5,14 @@ import tempfile
 import time
 from pathlib import Path
 
-from PySide6.QtCore import Qt, Signal, Slot
+from PySide6.QtCore import Qt, QTimer, Signal, Slot
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QGroupBox,
                                QHBoxLayout, QLabel, QLineEdit, QMessageBox, QProgressBar, QPushButton, QSplitter,
                                QTabWidget, QVBoxLayout, QWidget)
 
 from .. import burner, hardware, jobs, paths
+from ..eta import Eta
 from ..tasks import WorkerTask, run_in_thread
 from .hardware_panel import DrivePanel
 from .widgets import Checklist, DropArea, ImageView, LogView, StatusDot
@@ -142,6 +143,10 @@ class BurnTab(DropArea):
         self.progress.setRange(0, 1000)
         self.progress.setTextVisible(True)
         self.progress.setFormat("")
+        self.eta = Eta()
+        self._bar_text = ""
+        self.eta_timer = QTimer(self)
+        self.eta_timer.timeout.connect(self._show_bar_text)
         self.stage = QLabel()
         self.outcome = StatusDot("")
         self.outcome.setVisible(False)
@@ -265,7 +270,7 @@ class BurnTab(DropArea):
         self.hash_cancel = False
         job = self.job
         self.stage.setText("Verifying the image checksum...")
-        self.progress.setValue(0)
+        self._start_bar()
         self.update_buttons()
 
         def work(progress):
@@ -284,14 +289,14 @@ class BurnTab(DropArea):
                 self.hashed = value
                 self.log.append(f"SHA-256 {value}")
             self.stage.setText("" if value is not None else "Verification cancelled.")
-            self.progress.setFormat("")
-            self.progress.setValue(0)
+            self._end_bar()
             self.update_checks()
             if self.job is not None and self.job is not job and self.hashed is None:
                 self.verify()
 
         def failed(msg, _tb):
             self.hashing = False
+            self._end_bar()
             self.stage.setText(f"The image could not be read: {msg}")
             self.update_checks()
 
@@ -300,9 +305,35 @@ class BurnTab(DropArea):
     def cancel_hash(self):
         self.hash_cancel = True
 
+    def _start_bar(self):
+        self.eta.reset()
+        self._bar_text = ""
+        self.progress.setRange(0, 1000)
+        self.progress.setValue(0)
+        self.progress.setFormat("")
+        self.eta_timer.start(1000)
+
+    def _end_bar(self, value=0, text=""):
+        """Stop the time estimate; value 1000 with a text such as 'Completed' shows a full bar."""
+        self.eta_timer.stop()
+        self._bar_text = ""
+        self.progress.setRange(0, 1000)
+        self.progress.setValue(value)
+        self.progress.setFormat(f"{text}  %p%" if text else "")
+
     def _progress(self, fraction, text):
-        self.progress.setValue(int(fraction * 1000) if fraction >= 0 else 0)
-        self.progress.setFormat(f"{text}  %p%" if text else "%p%")
+        if fraction >= 0:
+            self.progress.setRange(0, 1000)
+            self.progress.setValue(int(round(fraction * 1000)))
+            self.eta.update(fraction)
+        else:
+            self.progress.setRange(0, 0)
+        self._bar_text = text
+        self._show_bar_text()
+
+    def _show_bar_text(self):
+        left = self.eta.text() if self.eta_timer.isActive() else ""
+        self.progress.setFormat("  ".join(p for p in (self._bar_text, "%p%", "\u00b7 " + left if left else "") if p))
 
     # ---- checks --------------------------------------------------------------------------------------------
     def _hardware_changed(self):
@@ -400,8 +431,7 @@ class BurnTab(DropArea):
         self.burning = burn
         self.burning_changed.emit(burn)
         self.outcome.setVisible(False)
-        self.progress.setValue(0)
-        self.progress.setFormat("")
+        self._start_bar()
         self.stage.setText("Writing: do not remove the disc, disconnect the drive or turn off the computer."
                            if burn else "Preflight: inspecting the drive and hashing the image (nothing is written)...")
         key = self._preflight_key()
@@ -419,19 +449,29 @@ class BurnTab(DropArea):
                 return (-1, "Hashing the image")
             return None
         self.stage.setText(row.stage if row.action is not None else row.message.split("\t")[0])
-        if row.fraction is not None:
-            return (row.fraction, f"{row.stage}: {row.written:,} / {row.total:,} sectors")
-        return None
+        fraction = row.burn_fraction
+        if fraction is None:
+            return None
+        if row.action == 4:
+            return (fraction, f"Writing: {row.written:,} / {row.total:,} sectors")
+        if row.action is None:
+            return (fraction, "Completed")
+        return (fraction, row.stage)
 
     def _backend_done(self, status, message, burn, key):
         self.burning = False
         self.burning_changed.emit(False)
         self.task = None
         if status == "cancelled":
+            self._end_bar()
             self.stage.setText("Preflight cancelled. Nothing was written.")
             self.update_checks()
             return
         out = burner.outcome(self.log_dir, 0 if status == "done" else 1, burn)
+        if out.state in ("burned", "preflight-ok"):
+            self._end_bar(1000, "Completed" if burn else "Preflight passed")
+        else:
+            self._end_bar(self.progress.value() if self.progress.maximum() else 0, "Stopped at")
         level = {"preflight-ok": "ok", "burned": "ok", "preflight-failed": "block", "failed": "block"}.get(out.state,
                                                                                                          "warn")
         self.outcome.set(level, out.message, str(self.log_dir))
