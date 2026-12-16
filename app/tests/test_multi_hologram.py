@@ -6,6 +6,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QMessageBox
 
+from discholo import paths
 from discholo.ui.main_window import MainWindow
 from discholo.ui.modes import hologram as h
 
@@ -197,6 +198,69 @@ def test_depth_placement_sets_relief_depths_and_checks_their_order():
         assert (args[args.index("--near") + 1], args[args.index("--max-depth") + 1]) == ("-12.0", "12.0")
         p.max_depth.setValue(-15.0)
         assert any("Deepest point must be farther" in m for m in p.problems())
+    finally:
+        window.close()
+        app.processEvents()
+
+
+def test_undo_redo_restore_settings_rows_and_their_files_from_the_edit_menu(disc):
+    window, p, messages = disc
+    window.show()
+    window.activateWindow()
+    assert QTest.qWaitForWindowActive(window)
+    QApplication.processEvents()
+    root = paths.user_dir() / "disc_holograms"
+    first, removed = deepcopy(p.holograms)
+    had_folder = (root / removed["id"]).is_dir()
+    p.disc_list.setCurrentRow(1)
+    p.disc_list.setFocus()
+    QTest.keyClick(p.disc_list, Qt.Key_Delete)
+    QApplication.processEvents()
+    assert p.holograms == [first] and p.disc_list.count() == 1
+    QTest.keyClick(p.disc_list, Qt.Key_Z, Qt.ControlModifier)
+    assert [e["id"] for e in p.holograms] == [first["id"], removed["id"]] and p.disc_list.count() == 2
+    assert (root / removed["id"]).is_dir() == had_folder
+    QTest.keyClick(p.disc_list, Qt.Key_Y, Qt.ControlModifier)
+    assert p.holograms == [first]
+    window.undo_action.trigger()
+    assert len(p.holograms) == 2
+
+    size = p.size.value()
+    p.size.setFocus()
+    for value in (size - 3, size - 4):                 # one widget, quickly: one step
+        p.size.setValue(value)
+        QApplication.processEvents()
+    QTest.keyClick(p.size, Qt.Key_Z, Qt.ControlModifier)   # the spin box gives Ctrl+Z to Edit > Undo
+    assert p.size.value() == size and len(p.holograms) == 2
+    window.redo_action.trigger()
+    assert p.size.value() == size - 4
+    window.redo_action.trigger()
+    assert window.statusBar().currentMessage() == "Nothing to redo."
+
+
+def test_undo_brings_back_a_removed_3d_model_as_it_was():
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow(probe_on_start=False)
+    try:
+        p = hologram_panel(window)
+        p.effect.setCurrentIndex(p.effect.findData("scene"))
+        obj = paths.user_dir() / "panel.obj"
+        obj.write_text("v -1 -1 0\nv 1 -1 0\nv 1 1 0\nv -1 1 0\nf 1 2 3\nf 1 3 4\n")
+        assert p.editor.add_files([obj], interactive=False) == []
+        app.processEvents()
+        model = p.editor.current()
+        model.size = 33.0
+        p.editor.model_moved(model)
+        p.editor.model_moved(None)
+        app.processEvents()
+        placed, revision = model.to_json(), p.editor.revision
+        p.editor.remove_current()
+        app.processEvents()
+        assert p.editor.models == []
+        assert p.history(True)
+        assert p.editor.models == [model] and model.to_json() == placed and p.editor.revision == revision
+        assert p.history(True) and model.to_json()["size_mm"] != 33.0
+        assert p.history(False) and p.history(False) and p.editor.models == []
     finally:
         window.close()
         app.processEvents()

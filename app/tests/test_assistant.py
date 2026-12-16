@@ -430,7 +430,7 @@ def test_main_window_docks_start_hidden_and_toggle(app, dialogs, tmp_path, monke
     try:
         assert window.chat_dock.isHidden() and window.image_dock.isHidden()
         view = [a.menu() for a in window.menuBar().actions() if a.text() == "&View"][0]
-        assert [a.text() for a in view.actions()] == ["Help chat", "Image generator"]
+        assert [a.text() for a in view.actions() if not a.isSeparator()][-2:] == ["Help chat", "Image generator"]
         wanted = QDockWidget.DockWidgetClosable | QDockWidget.DockWidgetFloatable | QDockWidget.DockWidgetMovable
         assert all(d.features() & wanted == wanted for d in (window.chat_dock, window.image_dock))
 

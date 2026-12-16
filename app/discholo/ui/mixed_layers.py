@@ -48,8 +48,7 @@ class MixedLayers(QGroupBox):
         self.layout_button = QPushButton("Edit photo layout...")
         self.layout_button.clicked.connect(self.edit_layout)
         f.addRow(self.layout_button)
-        for key, slot in (("Ctrl+Z", lambda: self.history(True)), ("Ctrl+Y", lambda: self.history(False)),
-                          ("Ctrl+Shift+Z", lambda: self.history(False)), ("Ctrl+D", self.duplicate)):
+        for key, slot in (("Ctrl+D", self.duplicate),):     # undo and redo come from the Edit menu
             shortcut = QShortcut(QKeySequence(key), self)
             shortcut.setContext(Qt.WidgetWithChildrenShortcut)
             shortcut.activated.connect(slot)
@@ -152,6 +151,8 @@ class MixedLayers(QGroupBox):
         if source and self._before_drag is None:
             target.append(self.snapshot())
             self._load(*source.pop())
+            return True
+        return False
 
     def clear_history(self):
         self._undo.clear()

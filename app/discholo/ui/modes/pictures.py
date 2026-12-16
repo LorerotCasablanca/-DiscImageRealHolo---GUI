@@ -126,8 +126,6 @@ class PicturePanel(ModePanel):
             canvas.gesture_finished.connect(self._gesture_finished)
             canvas.context_requested.connect(self._context_menu)
             canvas.action_requested.connect(self._canvas_action)
-        for keys, undo in (("Ctrl+Z", True), ("Ctrl+Y", False), ("Ctrl+Shift+Z", False)):
-            QShortcut(QKeySequence(keys), self).activated.connect(lambda undo=undo: self._history(undo))
         for keys, slot in ((Qt.Key_Delete, self._remove), ("Ctrl+D", self._duplicate)):
             shortcut = QShortcut(QKeySequence(keys), self.images)
             shortcut.setContext(Qt.WidgetShortcut)
@@ -434,16 +432,21 @@ class PicturePanel(ModePanel):
         self._base = state
         self._merge = (merge, now)
 
+    def history(self, undo):
+        """Edit > Undo (Ctrl+Z) and Redo (Ctrl+Y); False when there is nothing to undo or redo."""
+        return self._history(undo)
+
     def _history(self, undo):
         if not self.active or self._gesture or self.ctx.tab.busy():
-            return
+            return False
         source, target = (self._undo, self._redo) if undo else (self._redo, self._undo)
         if not source:
-            return
+            return False
         target.append(self._capture())
         self._load(*source.pop())
         self._base = self._capture()
         self._merge = (None, 0.0)
+        return True
 
     def _load(self, entries, rows, current):
         self._refreshing = True

@@ -1,7 +1,8 @@
 """The main window: the Computation and Burning/Printing workspaces, calibrations, and the drive status."""
-from PySide6.QtCore import Qt, QTimer, QUrl
-from PySide6.QtGui import QAction, QDesktopServices
-from PySide6.QtWidgets import (QHBoxLayout, QLabel, QMainWindow, QMessageBox, QPushButton, QTabWidget, QWidget)
+from PySide6.QtCore import QEvent, Qt, QTimer, QUrl
+from PySide6.QtGui import QAction, QDesktopServices, QKeySequence
+from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QHBoxLayout, QLabel, QMainWindow, QMessageBox,
+                               QPushButton, QTabWidget, QWidget)
 
 from .. import APP_NAME, APP_VERSION, hardware, paths
 from .assistant_docks import ChatDock, ImageDock
@@ -66,17 +67,39 @@ class MainWindow(QMainWindow):
         a = QAction("Quit", self)
         a.triggered.connect(self.close)
         m.addAction(a)
+        m = self.menuBar().addMenu("&Edit")
+        self.undo_action = QAction("Undo", self)
+        self.undo_action.setShortcut(QKeySequence.Undo)
+        self.undo_action.triggered.connect(lambda: self._history(True))
+        m.addAction(self.undo_action)
+        self.redo_action = QAction("Redo", self)
+        self.redo_action.setShortcuts([QKeySequence("Ctrl+Y"), QKeySequence("Ctrl+Shift+Z")])
+        self.redo_action.triggered.connect(lambda: self._history(False))
+        m.addAction(self.redo_action)
         m = self.menuBar().addMenu("&Drive")
         a = QAction("Refresh drives", self)
         a.setShortcut("F5")
         a.triggered.connect(self.hw.refresh)
         m.addAction(a)
         m = self.menuBar().addMenu("&View")
+        for title, keys, how in (("Zoom in on the disc", ["Ctrl++", "Ctrl+="], "zoom_in"),
+                                 ("Zoom out", ["Ctrl+-"], "zoom_out"),
+                                 ("Whole disc", ["Ctrl+0"], "fit_disc")):
+            a = QAction(title, self)
+            a.setShortcuts([QKeySequence(k) for k in keys])
+            a.triggered.connect(lambda _=False, h=how: self._zoom(h))
+            m.addAction(a)
+        m.addSeparator()
         for dock, keys in ((self.chat_dock, "Ctrl+Shift+H"), (self.image_dock, "Ctrl+Shift+I")):
             a = dock.toggleViewAction()
             a.setShortcut(keys)
             m.addAction(a)
         m = self.menuBar().addMenu("&Help")
+        a = QAction("Keyboard and mouse shortcuts", self)
+        a.setShortcut("F1")
+        a.triggered.connect(self.show_shortcuts)
+        m.addAction(a)
+        m.addSeparator()
         for title, rel in (("User guide", "docs/USER_GUIDE.md"), ("Job file format", "docs/JOB_FORMAT.md"),
                            ("Third-party notices", "THIRD_PARTY_NOTICES.md")):
             a = QAction(title, self)
@@ -85,9 +108,80 @@ class MainWindow(QMainWindow):
         a = QAction("About", self)
         a.triggered.connect(self._about)
         m.addAction(a)
+        QApplication.instance().installEventFilter(self)
         self.resize(1400, 900)
         if probe_on_start:
             QTimer.singleShot(300, self.hw.refresh)
+
+    def eventFilter(self, obj, event):
+        """Spin boxes keep Ctrl+Z / Ctrl+Y for their own text: give them to Edit > Undo / Redo instead, so a value
+        typed in a box is undone like any other edit. Plain text fields keep their own text undo."""
+        if (event.type() == QEvent.ShortcutOverride and isinstance(obj, QWidget)
+                and (event.matches(QKeySequence.Undo) or event.matches(QKeySequence.Redo)
+                     or event.keyCombination() == QKeySequence("Ctrl+Y")[0])
+                and (isinstance(obj, QAbstractSpinBox) or isinstance(obj.parentWidget(), QAbstractSpinBox))):
+            event.ignore()
+            return True
+        return super().eventFilter(obj, event)
+
+    def _zoom(self, how):
+        """View > Zoom in / Zoom out / Whole disc: the disc preview of Computation."""
+        if self.tabs.currentWidget() is self.compute:
+            self.compute.previews.setCurrentWidget(self.compute.canvas)
+            getattr(self.compute.canvas, how)()
+
+    def _history(self, undo):
+        if self.tabs.currentWidget() is not self.compute:
+            return
+        if not self.compute.history(undo):
+            self.statusBar().showMessage("Nothing to undo." if undo else "Nothing to redo.", 2500)
+
+    SHORTCUTS = (
+        ("Everywhere", [
+            ("Ctrl+Z", "Undo the last change (settings, pictures, holograms, 3D models)"),
+            ("Ctrl+Y or Ctrl+Shift+Z", "Redo"),
+            ("F1", "This list"),
+            ("F5", "Look at the drives again"),
+            ("Ctrl+Shift+H / Ctrl+Shift+I", "AI help chat / AI image generator")]),
+        ("Disc preview (Computation)", [
+            ("Ctrl + wheel, or wheel off the pictures", "Zoom where the mouse is"),
+            ("Ctrl++ / Ctrl+- / Ctrl+0", "Zoom in / out / whole disc"),
+            ("Middle button drag", "Pan"),
+            ("Drag the picture or the dashed frame", "Move it"),
+            ("Drag a corner", "Resize, keeping the proportions"),
+            ("Drag the round handle", "Rotate (snaps to 45\u00b0; Shift 15\u00b0; Alt no snapping)"),
+            ("Wheel over the picture or frame", "Scale it; Shift + wheel rotates (one-picture modes)")]),
+        ("Classic pictures", [
+            ("Shift + drag", "Move only horizontally or vertically"),
+            ("Arrow keys", "Nudge 0.2 mm (Shift 2 mm, Ctrl 0.05 mm)"),
+            ("Ctrl+D / Del / Ctrl+A", "Duplicate / remove / select all"),
+            ("Ctrl+click, Shift+click", "Add to the selection, select a range"),
+            ("Right click", "More tools")]),
+        ("Holograms on this disc", [
+            ("Del", "Remove the selected hologram from the list"),
+            ("Drag a yellow corner", "Resize that hologram, keeping its proportions")]),
+        ("3D scene editor", [
+            ("Left drag", "Orbit the view, or move the model under the mouse"),
+            ("Shift + drag / Ctrl + drag", "Depth of the model / turn it"),
+            ("Right drag / wheel", "Pan / zoom the view"),
+            ("Shift + wheel", "Size of the model (it keeps its proportions)"),
+            ("Del", "Remove the model (or the Classic photo while that tool is chosen)"),
+            ("Ctrl+D, arrow keys", "Duplicate, nudge the Classic photo while that tool is chosen")]),
+    )
+
+    def shortcuts_html(self):
+        rows = []
+        for group, items in self.SHORTCUTS:
+            rows.append(f"<tr><td colspan='2' style='padding-top:10px'><b>{group}</b></td></tr>")
+            rows += [f"<tr><td style='padding-right:18px; color:#d9c8ff'>{k}</td><td>{v}</td></tr>" for k, v in items]
+        return "<table>" + "".join(rows) + "</table>"
+
+    def show_shortcuts(self):
+        box = QMessageBox(self)
+        box.setWindowTitle("Keyboard and mouse shortcuts")
+        box.setTextFormat(Qt.RichText)
+        box.setText(self.shortcuts_html())
+        box.exec()
 
     def _build_assistant_docks(self):
         """Two optional panels on the right, hidden until asked for. Dragging their edges resizes them."""

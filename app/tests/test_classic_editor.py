@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 from PIL import Image
 from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
-from PySide6.QtGui import QMouseEvent
+from PySide6.QtGui import QMouseEvent, QWheelEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialog, QSizePolicy
 
@@ -81,6 +81,36 @@ def test_undo_redo_follow_every_edit(editor):
     assert layers(panel) == before
     panel._history(False)
     assert layers(panel)[0].x_mm == pytest.approx(before[0].x_mm + 5)
+
+
+def test_wheel_zooms_under_the_mouse_middle_drag_pans_and_the_zoom_survives_resizing(editor):
+    canvas, panel = editor.canvas, editor.panel
+    whole = canvas.transform().m11()
+    pos = at(canvas, 50, -30)                   # empty part of the disc
+    view = canvas.viewport()
+    wheel = QWheelEvent(QPointF(pos), QPointF(view.mapToGlobal(pos)), QPoint(), QPoint(0, 240), Qt.NoButton,
+                        Qt.NoModifier, Qt.NoScrollPhase, False)
+    QApplication.sendEvent(view, wheel)
+    assert canvas.zoom == pytest.approx(1.15 ** 2)
+    assert canvas.transform().m11() == pytest.approx(whole * 1.15 ** 2)
+    assert (at(canvas, 50, -30) - pos).manhattanLength() <= 2      # the point stays under the mouse
+    centre = canvas.mapToScene(view.rect().center())
+    for kind, p in ((QEvent.MouseButtonPress, pos), (QEvent.MouseMove, pos + QPoint(40, 0)),
+                    (QEvent.MouseButtonRelease, pos + QPoint(40, 0))):
+        buttons = Qt.NoButton if kind == QEvent.MouseButtonRelease else Qt.MiddleButton
+        QApplication.sendEvent(view, QMouseEvent(kind, QPointF(p), QPointF(view.mapToGlobal(p)), Qt.MiddleButton,
+                                                 buttons, Qt.NoModifier))
+    assert canvas.mapToScene(view.rect().center()).x() < centre.x() - 5
+    editor.window.resize(1300, 900)
+    editor.app.processEvents()
+    assert canvas.zoom == pytest.approx(1.15 ** 2)
+    zoomed = canvas.transform().m11()
+    canvas.fit_disc()
+    assert canvas.zoom == 1 and canvas.transform().m11() == pytest.approx(zoomed / 1.15 ** 2)
+    first = layers(panel)
+    panel._edit_selection(lambda p: replace(p, x_mm=p.x_mm + 5))
+    editor.window.undo_action.trigger()         # Edit > Undo reaches the Classic pictures
+    assert layers(panel) == first
 
 
 def test_ctrl_click_selects_and_shift_drag_keeps_a_rail(editor):

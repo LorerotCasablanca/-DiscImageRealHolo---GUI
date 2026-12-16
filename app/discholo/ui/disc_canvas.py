@@ -22,6 +22,8 @@ CLAMP_R = 16.5
 NUDGE_MM = 0.2             # arrow key; Shift is coarse and Ctrl is finer
 SNAP_PX = 7                # how close (in screen pixels) an edge must come to a neighbour's edge to line up with it
 ANGLE_SNAP_DEG = 1.5       # rotation clings to multiples of 45 degrees within this many degrees (Alt turns it off)
+ZOOM_RANGE = (1.0, 12.0)   # the whole disc .. 12 times closer
+ZOOM_STEP = 1.15           # per notch of the mouse wheel and per Ctrl+plus
 
 
 @dataclass
@@ -88,6 +90,18 @@ class _Content(QGraphicsPixmapItem):
         if change == QGraphicsItem.ItemPositionHasChanged and not c._syncing:
             c._moved(self.pos())
         return super().itemChange(change, value)
+
+    def mousePressEvent(self, e):
+        super().mousePressEvent(e)
+        self._dragging = e.isAccepted() and e.button() == Qt.LeftButton and self.canvas.editable
+        if self._dragging:
+            self.canvas.gesture_started.emit()      # one drag, one undo step
+
+    def mouseReleaseEvent(self, e):
+        super().mouseReleaseEvent(e)
+        if getattr(self, "_dragging", False):
+            self._dragging = False
+            self.canvas.gesture_finished.emit()
 
     def wheelEvent(self, e):
         if not self.canvas.editable or self.canvas.multi:
@@ -217,6 +231,8 @@ class DiscCanvas(QGraphicsView):
         self._outlines = {}        # row -> dashed outline of a selected layer that is not the current one
         self._drag = None
         self._guides = []
+        self._zoom = 1.0           # 1: the whole disc fills the view
+        self._pan = None           # last mouse position of a middle-button drag
 
         self.disc = QGraphicsEllipseItem(-DISC_R, -DISC_R, 2 * DISC_R, 2 * DISC_R)
         self.disc.setBrush(QColor("#5b6068"))
@@ -405,6 +421,11 @@ class DiscCanvas(QGraphicsView):
         self.selection_changed.emit(list(self._selection), current)
 
     def mousePressEvent(self, event):
+        if event.button() == Qt.MiddleButton:
+            self._pan = event.position().toPoint()
+            self.viewport().setCursor(Qt.ClosedHandCursor)
+            event.accept()
+            return
         if self._collage_editable() and event.button() == Qt.LeftButton:
             kind, row = self._hit(event.position().toPoint())
             if kind == "layer":
@@ -428,6 +449,13 @@ class DiscCanvas(QGraphicsView):
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event):
+        if self._pan is not None:
+            pos = event.position().toPoint()
+            d, self._pan = pos - self._pan, pos
+            self.horizontalScrollBar().setValue(self.horizontalScrollBar().value() - d.x())
+            self.verticalScrollBar().setValue(self.verticalScrollBar().value() - d.y())
+            event.accept()
+            return
         if self._drag is not None:
             if (event.position().toPoint() - self._drag["press"]).manhattanLength() >= 3:
                 self._drag["moved"] = True
@@ -445,6 +473,11 @@ class DiscCanvas(QGraphicsView):
         super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event):
+        if event.button() == Qt.MiddleButton and self._pan is not None:
+            self._pan = None
+            self.viewport().unsetCursor()
+            event.accept()
+            return
         if self._drag is not None:
             drag, self._drag = self._drag, None
             self.gesture_finished.emit()
@@ -699,13 +732,83 @@ class DiscCanvas(QGraphicsView):
         self._apply()
         self.placement_changed.emit(self.placement)
 
+    # ---- zoom and pan -------------------------------------------------------------------------------------
+    @property
+    def zoom(self):
+        return self._zoom
+
+    def zoom_by(self, factor, anchor=None):
+        """Zoom between the whole disc (1) and 12 times closer, keeping the scene point `anchor` (disc mm, y down)
+        under the same pixel; by default the centre of the view."""
+        z = max(ZOOM_RANGE[0], min(ZOOM_RANGE[1], self._zoom * factor))
+        if abs(z - self._zoom) < 1e-9:
+            return
+        if z <= ZOOM_RANGE[0] + 1e-9:
+            self._zoom = ZOOM_RANGE[0]
+            self._fit(keep=False)
+            return
+        view = self.viewport().rect().center()
+        anchor = self.mapToScene(view) if anchor is None else anchor
+        pixel = self.mapFromScene(anchor)
+        k, self._zoom = z / self._zoom, z
+        self.scale(k, k)
+        self._scroll_area()
+        # put the anchor back under its pixel
+        shift = self.mapToScene(pixel) - anchor
+        self.centerOn(self.mapToScene(view) - shift)
+
+    def zoom_in(self):
+        self.zoom_by(ZOOM_STEP)
+
+    def zoom_out(self):
+        self.zoom_by(1 / ZOOM_STEP)
+
+    def fit_disc(self):
+        """The whole disc in the view, as at the start."""
+        self._zoom = ZOOM_RANGE[0]
+        self._fit(keep=False)
+
+    def _scroll_area(self):
+        """Zoomed in, the view may scroll one viewport beyond the disc on every side, so that any point of the disc
+        can stay under the mouse while zooming; at the whole-disc zoom it does not scroll."""
+        s = self.transform().m11() or 1.0
+        if self._zoom <= ZOOM_RANGE[0] + 1e-9:
+            self.setSceneRect(QRectF(-70, -70, 140, 140))
+            return
+        w, h = self.viewport().width() / s, self.viewport().height() / s
+        self.setSceneRect(QRectF(-70 - w, -70 - h, 140 + 2 * w, 140 + 2 * h))
+
+    def _fit(self, keep=True):
+        centre = self.mapToScene(self.viewport().rect().center()) if keep and self._zoom > 1 else None
+        self.fitInView(QRectF(-66, -66, 132, 132), Qt.KeepAspectRatio)
+        if self._zoom > 1:
+            self.scale(self._zoom, self._zoom)
+        self._scroll_area()
+        if self._zoom > 1:
+            self.centerOn(centre if centre is not None else QPointF(0, 0))
+        else:
+            self.centerOn(QPointF(0, 0))
+
+    def wheelEvent(self, event):
+        """Ctrl + wheel zooms anywhere; over the empty disc the wheel zooms too. Over an editable picture or frame
+        the wheel scales it (Shift: turns it), as before."""
+        steps = event.angleDelta().y() / 120.0
+        pos = event.position().toPoint()
+        over_content = (self.isInteractive() and self.editable and not self.multi and self.content.isVisible()
+                        and self.content in self.items(pos))
+        if steps and (event.modifiers() & Qt.ControlModifier or not over_content):
+            self.zoom_by(ZOOM_STEP ** steps, self.mapToScene(pos))
+            event.accept()
+            return
+        super().wheelEvent(event)
+
     def resizeEvent(self, e):
         super().resizeEvent(e)
-        self.fitInView(QRectF(-66, -66, 132, 132), Qt.KeepAspectRatio)
+        self._fit()
 
     def showEvent(self, e):
         super().showEvent(e)
-        self.fitInView(QRectF(-66, -66, 132, 132), Qt.KeepAspectRatio)
+        self._fit()
 
 
 class PlacementEditor(QWidget):

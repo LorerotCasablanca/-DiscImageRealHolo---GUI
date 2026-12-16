@@ -1,4 +1,5 @@
 """Computation: choose the disc calibration and the mode, place the content, compute a burnable job."""
+import html
 import re
 import time
 from pathlib import Path
@@ -323,6 +324,12 @@ class ComputeTab(QWidget):
         self.problems = QLabel()
         self.problems.setWordWrap(True)
         self.problems.setObjectName("studioProblem")
+        self.problems.setTextFormat(Qt.RichText)
+        self._probs, self._warns = [], []
+        self.check_timer = QTimer(self)
+        self.check_timer.setSingleShot(True)
+        self.check_timer.setInterval(250)
+        self.check_timer.timeout.connect(self._gather_warnings)
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._tick)
 
@@ -416,6 +423,13 @@ class ComputeTab(QWidget):
         b = self.mode_group.checkedButton()
         return self.panels.get(b.property("mode")) if b else None
 
+    def history(self, undo):
+        """Edit > Undo (Ctrl+Z) and Redo (Ctrl+Y) of the current mode; nothing while a job runs."""
+        p = self.panel()
+        if p is None or self.busy() or not hasattr(p, "history"):
+            return False
+        return p.history(undo) is not False
+
     def _tutorial(self):
         panel = self.panel()
         if panel is not None:
@@ -462,22 +476,30 @@ class ComputeTab(QWidget):
 
     CLASSIC_EDITOR_TIPS = (
         "Drag a picture to move it; hold Shift to keep it on a horizontal or vertical rail.\n"
-        "Drag a corner to resize (a pink line shows when its edge meets a neighbour's edge).\n"
+        "Drag a corner to resize, keeping the proportions (a pink line shows when its edge meets a neighbour's edge).\n"
         "Drag the round handle to rotate (guide lines at every 45\u00b0; Shift snaps to 15\u00b0, Alt turns snapping off).\n"
         "Ctrl+click adds or removes a picture from the selection; Shift+click selects a range in the list.\n"
         "Arrow keys nudge 0.2 mm (Shift 2 mm, Ctrl 0.05 mm). Ctrl+Z undoes, Ctrl+Y redoes.\n"
-        "Ctrl+D duplicates, Del removes, Ctrl+A selects all. Right-click a picture for more tools.")
+        "Ctrl+D duplicates, Del removes, Ctrl+A selects all. Right-click a picture for more tools.\n"
+        "Ctrl+wheel (or the wheel off the pictures) zooms; drag with the middle button to pan; Ctrl+0 shows the whole "
+        "disc.")
+    VIEW_TIPS = "Ctrl+wheel zooms, middle-drag pans, Ctrl+0 shows the whole disc; Ctrl+Z / Ctrl+Y undo and redo. "
 
     def _preview_note(self, *_):
         w = self.previews.currentWidget()
         panel = self.panel()
         classic = panel is not None and panel.key == "classic"
+        hologram = panel is not None and panel.key == "hologram"
         notes = {self.canvas: ("Geometric preview: drag pictures to move, their corners to resize, the round handle to "
                                "rotate. Hover for the shortcuts; right-click a picture for more tools. "
                                if classic else
+                               "Geometric preview: drag the dashed frame along its line to move the hologram, wheel "
+                               "over it to scale it (it keeps its proportions); drag a yellow corner of a listed "
+                               "hologram to resize it. "
+                               if hologram else
                                "Geometric preview: drag the picture to move, its corners to resize, or the round "
                                "handle to rotate. Wheel scales; Shift + wheel rotates. ")
-                              + "It does not show how the disc looks under light.",
+                              + self.VIEW_TIPS + "It does not show how the disc looks under light.",
                  self.target_view: "The target as the engine receives it.",
                  self.sim_view: "Simulated result: computed from the model of the disc, the light and the viewer "
                                 "described with it. A real disc also depends on the burner, the dye and the light.",
@@ -504,13 +526,46 @@ class ComputeTab(QWidget):
         out += p.problems()
         return out
 
+    CHECK_COLOURS = {"problem": "#ff6b61", "warning": "#f0bf65", "ready": "#7fd48a"}
+
+    def checklist_html(self, probs, warns):
+        """What is still missing (red), what deserves a look (orange) and, when nothing is missing, a green 'Ready'."""
+        def row(kind, text):
+            text = html.escape(text.strip().split("\n")[0])
+            return (f"<div><span style='color:{self.CHECK_COLOURS[kind]}'>\u25cf</span> "
+                    f"<span style='color:{self.CHECK_COLOURS[kind] if kind != 'problem' else '#ff9a93'}'>{text}</span>"
+                    "</div>")
+        rows = [row("problem", x) for x in probs] + [row("warning", x) for x in warns]
+        if not probs:
+            rows.insert(0, row("ready", "Ready to compute" + (" (have a look at the notes below)" if warns else ".")))
+        return "".join(rows)
+
+    def _show_checklist(self):
+        busy, p = self.busy(), self.panel()
+        self.problems.setText(self.checklist_html(self._probs, self._warns if not busy else []))
+        self.problems.setVisible(not busy and p is not None)
+
+    def _gather_warnings(self):
+        p = self.panel()
+        self._warns = []
+        if p is not None and not self.busy():
+            try:
+                self._warns = list(p.warnings())
+            except Exception:          # a half-built panel: the warnings are asked again before computing
+                self._warns = []
+        self._show_checklist()
+
     def update_state(self, *_):
         probs = self.all_problems()
-        self.problems.setText("\n".join("\u2022 " + x for x in probs))
-        self.problems.setVisible(bool(probs))
         busy = self.busy()
-        self.compute_btn.setEnabled(not busy and not probs)
         p = self.panel()
+        self._probs = probs
+        if getattr(self, "_warn_panel", None) is not p:
+            self._warn_panel, self._warns = p, []
+        self._show_checklist()
+        if not busy and p is not None:
+            self.check_timer.start()       # the notes are gathered when the editing pauses
+        self.compute_btn.setEnabled(not busy and not probs)
         self.finish_btn.setEnabled(bool(busy and self.task is not None and self.task.running and p and p.finish_now
                                         and not getattr(self, "finishing", False)))
         self.cancel_btn.setEnabled(busy)

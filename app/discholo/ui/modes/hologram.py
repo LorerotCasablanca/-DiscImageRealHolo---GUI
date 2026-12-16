@@ -7,14 +7,17 @@ fits the recordable ring. Several patches can share one disc ("Holograms on this
 and realholo.multi writes them into one image. A whole-disc window (make_window_hologram.py) uses the entire ring.
 Coordinates are in mm, seen from the recorded (data) side: x right, y up, the hub at the origin.
 """
+import copy
 import json
 import math
+import os
+import re
 import shutil
 import uuid
 from pathlib import Path
 
 from PySide6.QtCore import QPointF, Qt, QTimer
-from PySide6.QtGui import QColor, QPixmap
+from PySide6.QtGui import QColor, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QGraphicsRectItem, QGroupBox,
                                QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QMessageBox, QPushButton,
                                QSizePolicy, QSpinBox, QStackedWidget, QToolButton, QVBoxLayout, QWidget)
@@ -22,6 +25,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog
 from ... import paths
 from ..compute_tab import ModePanel
 from ..disc_canvas import Placement
+from ..history import History
 from ..widgets import ImageView
 
 SCRIPT = ("scripts", "holo_job.py")
@@ -298,6 +302,9 @@ class HologramPanel(ModePanel):
         self.editor_error = None
         self.holograms = []             # the disc list: holograms computed together into one image
         self.disc_preview = None        # the last whole-disc preview's result
+        # undo: the panel's settings, the 3D scene's models and the disc list (the Classic photos keep their own)
+        self.undo = History(self._undo_capture, self._undo_restore, self._undo_key)
+        self._gesture = False
         self.setup_view = ImageView("The lamp, the disc and the viewer appear here after a preview.")
         self.setup_view.note = ("Set-up drawing from the engine: where the lamp, the disc and the eyes are. The lamp "
                                 "angle is chosen by the engine unless you set it.")
@@ -620,6 +627,17 @@ class HologramPanel(ModePanel):
         ctx.picker.changed.connect(self._geometry_edited)
         self._effect_changed()
         self._load_list()
+        # every edit ends in `changed`; the step is recorded once the edit and what it set off are complete
+        self._undo_timer = QTimer(self)
+        self._undo_timer.setSingleShot(True)
+        self._undo_timer.timeout.connect(lambda: self.undo.commit(self._undo_label))
+        self.changed.connect(lambda: self._undo_timer.start(0))
+        ctx.canvas.gesture_started.connect(self._gesture_started)
+        ctx.canvas.gesture_finished.connect(self._gesture_finished)
+        delete = QShortcut(QKeySequence(Qt.Key_Delete), self.disc_list)
+        delete.setContext(Qt.WidgetShortcut)
+        delete.activated.connect(self._remove_hologram)
+        self.undo.reset()
 
     # ---- state ----------------------------------------------------------------------------------------------
     def effect_key(self):
@@ -1102,6 +1120,11 @@ class HologramPanel(ModePanel):
             pass
         except (OSError, ValueError, AttributeError) as exc:
             self.ctx.log.append(f"The list of holograms could not be read: {exc}")
+        else:
+            try:
+                self._prune_folders(self.holograms)
+            except OSError as exc:
+                self.ctx.log.append(f"Old hologram files could not be removed: {exc}")
         self._refresh_list()
 
     def _save_list(self):
@@ -1250,6 +1273,88 @@ class HologramPanel(ModePanel):
                 w.setValue(float(v))
         self._set_angle(state.get("position_deg", 0.0))
 
+    # ---- undo and redo --------------------------------------------------------------------------------------
+    def _undo_capture(self):
+        return {"widgets": self._snapshot(), "holograms": copy.deepcopy(self.holograms),
+                "priority": self.priority.isChecked(), "row": self.disc_list.currentRow(),
+                "scene": self.editor.undo_state() if self.editor is not None else None}
+
+    def _undo_key(self, state):
+        """What an undo step changes: not the selection, nor what a preview measured."""
+        holograms = [{k: v for k, v in e.items() if k not in ("measured", "key")} for e in state["holograms"]]
+        scene = self.editor.undo_key(state["scene"]) if state["scene"] is not None and self.editor else None
+        return json.dumps([state["widgets"], holograms, state["priority"], scene], sort_keys=True, default=str)
+
+    def _undo_label(self, old, new):
+        """Quick edits of the same controls (typing a number, the mouse wheel on one model) make one step; list
+        changes, models added or removed do not."""
+        if old["holograms"] != new["holograms"] or old["priority"] != new["priority"]:
+            return None
+        scene = False
+        if old["scene"] is not None and new["scene"] is not None:
+            (a, light_a), (b, light_b) = self.editor.undo_key(old["scene"]), self.editor.undo_key(new["scene"])
+            if len(a) != len(b):
+                return None
+            models = [(i, tuple(sorted(k for k in set(x) | set(y) if x.get(k) != y.get(k))))
+                      for i, (x, y) in enumerate(zip(a, b)) if x != y]
+            if len(models) > 1 or (models and light_a != light_b):
+                return None
+            scene = models[0] if models else ("lighting",) if light_a != light_b else False
+        return tuple(k for k, v in new["widgets"].items() if old["widgets"].get(k) != v), scene
+
+    def _undo_restore(self, state):
+        self._restore(state["widgets"])
+        if state["scene"] is not None and self.editor is not None:
+            self.editor.restore_undo_state(state["scene"])
+        self.holograms = copy.deepcopy(state["holograms"])
+        self.priority.blockSignals(True)
+        self.priority.setChecked(state["priority"])
+        self.priority.blockSignals(False)
+        self._list_changed(state["row"])
+
+    def history(self, undo):
+        """Edit > Undo (Ctrl+Z) and Redo (Ctrl+Y): the Classic photos of the 3D scene while their tool is chosen,
+        else the panel's settings, the 3D models and the disc list."""
+        if self.ctx.tab.busy():
+            return False
+        layers = self.editor.layers if self.editor is not None else None
+        if layers is not None and not layers.isHidden() and layers.tool.currentIndex() == 1:
+            return layers.history(undo)
+        self._undo_timer.stop()
+        return self.undo.step(undo)
+
+    def _gesture_started(self):
+        if self.active and not self._gesture:
+            self._gesture = True
+            self.undo.begin()
+
+    def _gesture_finished(self):
+        if self._gesture:
+            self._gesture = False
+            self.undo.end()
+
+    @staticmethod
+    def _prune_folders(holograms):
+        """Delete the folders of holograms no longer on the list and the scenes a Replace left behind. Removing or
+        replacing a row keeps its files, so that undo can bring the row back; they go when the list is next loaded."""
+        root = paths.user_dir() / "disc_holograms"
+        if not root.is_dir():
+            return
+        listed = {e.get("id") for e in holograms}
+        used = {os.path.normcase(str(Path(a).resolve())) for e in holograms for a in e.get("args", [])
+                if isinstance(a, str) and a.lower().endswith(".xml")}
+        for folder in root.iterdir():
+            if not folder.is_dir() or not re.fullmatch(r"[0-9a-f]{12}", folder.name):
+                continue
+            if folder.name not in listed:
+                shutil.rmtree(folder, ignore_errors=True)
+                continue
+            scenes = folder / "scene"
+            for f in (scenes.iterdir() if scenes.is_dir() else ()):
+                stem = re.match(r"(scene(?:-[0-9a-f]{6})?)[._]", f.name)
+                if f.is_file() and stem and os.path.normcase(str((scenes / f"{stem[1]}.xml").resolve())) not in used:
+                    f.unlink(missing_ok=True)
+
     def _entry(self, ident, label):
         """The panel's hologram as an entry of the disc list; its 3D scene is written into its own folder."""
         if self.engine() != "patch":
@@ -1263,7 +1368,8 @@ class HologramPanel(ModePanel):
                              "from the 3D scene first.")
         folder = paths.user_dir() / "disc_holograms" / ident
         folder.mkdir(parents=True, exist_ok=True)
-        scene = self._scene_for(folder, "scene")
+        # a new name for every export: the scene a replaced row used stays as it was, for undo
+        scene = self._scene_for(folder, f"scene-{uuid.uuid4().hex[:6]}")
         m = self.method_key()
         info = self.preview_info if self.preview_current() else None
         size, radius = self.size.value(), self.radius.value()
@@ -1315,24 +1421,24 @@ class HologramPanel(ModePanel):
         e = self._selected()
         if e is None:
             return
-        self._restore(e.get("widgets") or {})
-        if e.get("editor"):
-            self._sync_editor_tab()
-            if self.editor is not None:
-                errors = self.editor.load_state(e["editor"])
-                if errors:
-                    QMessageBox.warning(self, "Edit", "\n".join(errors))
-        e["key"] = self._panel_key()
-        self._disc_note()
-        self._draw()
+        with self.undo.hold():
+            self._restore(e.get("widgets") or {})
+            if e.get("editor"):
+                self._sync_editor_tab()
+                if self.editor is not None:
+                    errors = self.editor.load_state(e["editor"])
+                    if errors:
+                        QMessageBox.warning(self, "Edit", "\n".join(errors))
+            e["key"] = self._panel_key()
+            self._disc_note()
+            self._draw()
 
     def _remove_hologram(self):
         e = self._selected()
         if e is None:
             return
         row = self.disc_list.currentRow()
-        del self.holograms[row]
-        shutil.rmtree(e["folder"], ignore_errors=True)
+        del self.holograms[row]          # its folder stays until the list is next loaded, for undo
         self._list_changed(row)
 
     def _rename_hologram(self, item):
@@ -1430,11 +1536,13 @@ class HologramPanel(ModePanel):
 
     def _learn_disc(self, infos):
         """Measured footprints of the list's holograms, from a whole-disc preview or computation."""
+        self.undo.commit(self._undo_label)          # an edit (an auto-fit) is a step; the measurement is not
         self.holograms = self._measure(self.holograms, infos)
         self._save_list()
         self._refresh_list()
         if self.active:
             self._draw()
+        self.undo.rebase()
 
     # ---- the job --------------------------------------------------------------------------------------------
     def default_name(self):
