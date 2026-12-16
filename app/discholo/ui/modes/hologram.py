@@ -504,7 +504,7 @@ class HologramPanel(ModePanel):
         self.disc_box = QGroupBox("Holograms on this disc")
         v = QVBoxLayout(self.disc_box)
         note = QLabel("Add each hologram to the list. Drag a yellow corner on the disc to resize a saved hologram. "
-                      "With an empty list, Compute uses the settings above.")
+                      "To include other effects, switch to Mixed. With an empty list, Compute uses the settings above.")
         note.setWordWrap(True)
         note.setStyleSheet("color: #bcb3cc")
         v.addWidget(note)
@@ -1698,10 +1698,10 @@ class HologramPanel(ModePanel):
             out += self.editor.warnings()
         return out
 
-    def _disc_warnings(self):
+    def _disc_warnings(self, *, mixed=False):
         out = []
         n = len(self.holograms)
-        if self._panel_key() not in {e.get("key") for e in self.holograms}:
+        if not mixed and self._panel_key() not in {e.get("key") for e in self.holograms}:
             out.append(f"Compute writes the {n} hologram{'s' if n > 1 else ''} of the list 'Holograms on this disc'. "
                        "The hologram set up in the panel is NOT on it: press Add to disc to include it.")
         if self.priority.isChecked() and self._overlapping():
@@ -1712,7 +1712,8 @@ class HologramPanel(ModePanel):
             out.append("Two holograms face each other across the hub: each can show a faint, mirrored ghost of the "
                        "other when lit.")
         if self.editor is not None and self.editor.layers.photos:
-            out.append("Classic photos are not included when several holograms share the disc.")
+            out.append("Photos in the 3D editor are not included with this list. Add them via Classic > Add to "
+                       "Mixed disc for a mixed DVD.")
         weak = [str(i + 1) for i, e in enumerate(self.holograms)
                 if e.get("method") in GS_METHODS and e.get("passes", 0) < 21]
         if weak:
@@ -1818,7 +1819,7 @@ class HologramPanel(ModePanel):
         return str(self.editor.export(Path(folder) / "scene", name, self.engine(),
                                       eye_distance_mm=self.eye_distance.value()))
 
-    def request(self, out_dir, name, preview, disc=None, *, entries=None):
+    def request(self, out_dir, name, preview, disc=None, *, entries=None, pictures=None):
         """Write the worker's request: the panel's hologram, or (disc, by default when the list is not empty)
         every hologram of the disc list."""
         pick = self.ctx.picker
@@ -1829,11 +1830,11 @@ class HologramPanel(ModePanel):
                        "recorders": list(cal.recorders), "twist_deg_per_mm": g.twist_deg_per_mm,
                        "preset": g.to_dis()}
         entries = self.holograms if entries is None else entries
-        if bool(entries) if disc is None else disc:
-            if not entries:
+        if pictures or (bool(entries) if disc is None else disc):
+            if not entries and not pictures:
                 raise ValueError("Add holograms to the disc first.")
             req = {"engine": "patch", "out": str(out_dir), "name": name, "preview": preview,
-                   "passes": max(e["passes"] for e in entries), "calibration": calibration, "args": [],
+                   "passes": max((e["passes"] for e in entries), default=0), "calibration": calibration, "args": [],
                    "patches": [{"id": e["id"], "label": e["label"], "angle_deg": e["angle_deg"], "args": e["args"],
                                 "passes": e["passes"]} for e in entries],
                    "app_job": {"name": name, "target": "multi",
@@ -1842,6 +1843,8 @@ class HologramPanel(ModePanel):
                    "parameters": {"hologram_priority": len(entries) > 1 and self.priority.isChecked(),
                                   "holograms": [dict(e.get("parameters") or {}, label=e["label"],
                                                     angle_deg=e["angle_deg"]) for e in entries]}}
+            if pictures:
+                req["pictures"] = pictures
         else:
             scene = self._scene_for(out_dir, name)
             m = self.method_key()

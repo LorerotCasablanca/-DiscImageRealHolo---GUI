@@ -33,7 +33,7 @@ PHYSICAL_TYPES = {
 LABELS = {kind: label for kind, label in list(PROFILES.values()) + list(PHYSICAL_TYPES.values())}
 
 # what this application writes, and which modes each medium supports
-WRITABLE_MEDIA = {"dvd-r": ("hologram", "classic", "lenticular", "color"), "cd-r": ("classic",)}
+WRITABLE_MEDIA = {"dvd-r": ("hologram", "classic", "lenticular", "color", "mixed"), "cd-r": ("classic",)}
 
 STATUS_BLANK = 0x2
 STATUS_APPENDABLE = 0x4

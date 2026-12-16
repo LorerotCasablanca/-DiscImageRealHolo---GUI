@@ -17,6 +17,7 @@ CONTEXT_TOKENS = 10240
 
 # (page, keywords that start a word in the question). Italian and English stems; accents are removed first.
 TOPICS = (
+    ("docs/tutorials/mixed.md", ("mixed", "misto", "mista", "mescolar", "combin", "stesso disco", "stesso dvd")),
     ("docs/JOB_FORMAT.md", ("job", "sidecar", "json", "format", "hash", "sha", "portab", "sposta", "move", "worker",
                             "iso", "lavor", "ricalcol", "recomput")),
     ("docs/tutorials/hologram.md", ("hologram", "ologramm", "olograf", "wire", "cube", "cubo", "cubi",

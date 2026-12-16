@@ -271,7 +271,7 @@ class ComputeTab(QWidget):
 
     STEP_TITLES = ("Disc", "Mode", "Content", "Check", "Compute", "Burn")
     STEP_TIPS = ("Which disc the job is for: the disc in the drive, or a calibration chosen by hand.",
-                 "What to make: a hologram, a picture, a lenticular or a colour image.",
+                 "Choose one effect or Mixed to combine several effects on the same DVD-R.",
                  "The pictures, holograms or 3D models and their place on the disc.",
                  "A quick preview of the result before the long computation (optional).",
                  "Compute the disc image (.iso) and its description (.iso.json).",
@@ -766,8 +766,8 @@ class ComputeTab(QWidget):
         if hasattr(panel, "add_files"):
             return panel.add_files(files, placements=placements, bottom=bottom)
         QMessageBox.information(self, "Cannot add image",
-                                "This editor does not accept pictures in its current mode. To combine photos with "
-                                "a hologram, use the built-in 3D scene with Classic photos.")
+                                "Use Classic, Lenticular or Color to prepare the picture, then Add to Mixed disc. "
+                                "For a photo background behind one hologram, use the built-in 3D scene editor.")
         return False
 
     def run_side_task(self, command, cwd, env, on_result, title):

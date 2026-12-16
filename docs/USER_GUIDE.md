@@ -1,9 +1,8 @@
 # User guide
 
-For an offline walkthrough, click **Tutorial: Hologram / Classic / Lenticular / Color** below the mode
-buttons, in **2 · Output mode**. The same guides are available here:
+For an offline walkthrough, click **Tutorial** under **2 · Output mode**:
 [Hologram](tutorials/hologram.md), [Classic](tutorials/classic.md), [Lenticular](tutorials/lenticular.md)
-and [Color](tutorials/color.md).
+[Color](tutorials/color.md) and [Mixed](tutorials/mixed.md).
 
 Use [Tutorial: 3D models](tutorials/3d-models.md) above **Add models...** to practise editing a scene.
 Use [Tutorial: preview tabs](tutorials/preview-tabs.md) below the preview on the right to
@@ -68,7 +67,8 @@ the current source photos. Missing source files prevent that preview, not burnin
 | Hologram | Cube pair, wire drawing, or path-traced 3D scene. DVD-R only; NVIDIA required. | Target views illustrate the intended geometry. **Simulate result** predicts what the eyes see from computed data at the design pose. It is not a photograph or a physical validation. |
 
 Start DDS stereo or [multi-view](tutorials/multiview.md) at 12 o'clock, flips at 3. DDS rejects incompatible
-orientations. One object and mode per disc; no single-photo depth inference or mixed DDS projects.
+orientations. Use **Add to Mixed disc** for each effect, **Hologram > Add to disc** for each patch,
+then **Mixed > Preview mixed disc > Compute** for one DVD-R. No single-photo depth inference.
 On CD the writer uses 2048-byte cooked Mode 1 sectors, not DVD EFMPlus, raw CD sectors or an audio WAV.
 Only picture data is drawn; the generator preserves its ISO9660 filesystem extents.
 
@@ -113,7 +113,7 @@ preflight. Burning is a separate, explicit action with typed confirmation. A mis
 blocks writing. Do not change the disc after preflight. Never disconnect a recorder or power down during
 writing. Successful IMAPI completion means only that the drive accepted the data, not that the image is visible.
 
-Only blank **DVD-R** (all four modes) and **CD-R** (Classic Mode 1 only) are accepted in the GUI. Rewritable,
+Only blank **DVD-R** (all modes) and **CD-R** (Classic Mode 1 only) are accepted in the GUI. Rewritable,
 audio, raw CD, Blu-ray and label-etching operations are not supported. An unresponsive USB drive, a drive that
 does not report usable speeds, or denied hardware access cannot be fixed by recomputing. Reconnect the drive
 and refresh. If the recorder scan fails, note the Windows error or the step that timed out; a failed scan

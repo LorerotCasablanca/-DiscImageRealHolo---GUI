@@ -168,6 +168,16 @@ class PicturePanel(ModePanel):
         if arrange_bar is not None:
             inputs.addLayout(arrange_bar)
         lay.addWidget(images_box, 1)
+        self.mix_btn = QPushButton("Add to Mixed disc")
+        self.mix_btn.setToolTip("Keep this effect and its images as an independent picture on the Mixed disc.")
+        self.mix_btn.clicked.connect(lambda: ctx.tab.panels["mixed"].add_from(self))
+        clear = QPushButton("Clear inputs")
+        clear.setToolTip("Start a new picture without changing any saved Mixed rows or files. Ctrl+Z restores inputs.")
+        clear.clicked.connect(self._clear_inputs)
+        mixed = QHBoxLayout()
+        mixed.addWidget(self.mix_btn, 1)
+        mixed.addWidget(clear)
+        lay.addLayout(mixed)
         self.effect.currentIndexChanged.connect(self._effect_changed)
         self.images.model().rowsMoved.connect(self._rows_moved)
         if self.key == "classic":
@@ -378,7 +388,13 @@ class PicturePanel(ModePanel):
         self._load(entries, [keep] if keep >= 0 else [], keep)
         self._commit()
 
+    def _clear_inputs(self):
+        self._load([], [], -1)
+        self._commit()
+
     def _canvas_action(self, name):
+        if not self.active:
+            return
         if name == "delete":
             self._remove()
         elif name == "duplicate":
@@ -596,34 +612,39 @@ class PicturePanel(ModePanel):
         return {"fit": "contain", "offset_x_mm": p.x_mm, "offset_y_mm": p.y_mm,
                 "scale": max(p.width_mm, p.height_mm) / (2 * outer_mm), "rotation_deg": p.rotation_deg}
 
+    def picture_spec(self):
+        if self.key == "classic":
+            return {"mode": self.key, "effect": self.effect.currentData(), "inputs": self._files(),
+                    "parameters": {"dither_strength": self.dither.value(), "brightness": self.brightness.value(),
+                                   "srgb_linearization": self.linear.isChecked()},
+                    "placement": {"layers": [p.to_dict() for _, _, p in self._entries()]}}
+        spec = {"mode": self.key, "effect": self.effect.currentData(), "inputs": self._files(),
+                "parameters": {"cell_mm": self.cell.value(), "turn_deg": self.turn.value(), "tilt_deg": self.tilt.value()},
+                "placement": self.position.to_dict()}
+        frames = [p or Placement() for _, _, p in self._entries()]
+        if any(p.rotation_deg or p.flip_h or p.flip_v for p in frames):
+            spec["input_transforms"] = [dict(rotation_deg=p.rotation_deg, flip_h=p.flip_h, flip_v=p.flip_v)
+                                        for p in frames]
+        return spec
+
     def _command(self, folder, name, preview):
         pick = self.ctx.picker
         g, cal = pick.geometry(), pick.calibration()
         if not g or not cal:
             raise ValueError("Choose a calibration.")
-        p = self.position
+        job = self.picture_spec()
         if self.key == "classic":
             script = paths.engine_script("classic", "classic_worker.py")
-            placement = self._classic_placement(g.outer_mm)
-            params = {"dither_strength": self.dither.value(), "brightness": self.brightness.value(),
-                      "srgb_linearization": self.linear.isChecked()}
+            job["placement"] = self._classic_placement(g.outer_mm)
             if pick.media() == "cd-r":
                 script = paths.engine_script("classic", "cd_worker.py")
             else:
                 # The requested scale is relative to the GUI's full calibrated diameter.
-                params["placement_radius_mm"] = g.outer_mm
+                job["parameters"]["placement_radius_mm"] = g.outer_mm
         else:
             script = paths.engine_script("dds", "dds_worker.py")
-            placement = p.to_dict()
-            params = {"cell_mm": self.cell.value(), "turn_deg": self.turn.value(), "tilt_deg": self.tilt.value()}
-        job = {"mode": self.key, "effect": self.effect.currentData(), "geometry": g.to_dict(), "calibration": cal.id,
-               "media": pick.media(), "media_ids": pick.media_ids(), "name": name, "output_dir": str(folder.resolve()),
-               "inputs": self._files(), "parameters": params, "placement": placement}
-        if self.key != "classic":
-            frames = [self.images.item(i).data(LAYER_PLACEMENT) or Placement() for i in range(self.images.count())]
-            if any(p.rotation_deg or p.flip_h or p.flip_v for p in frames):
-                job["input_transforms"] = [dict(rotation_deg=p.rotation_deg, flip_h=p.flip_h, flip_v=p.flip_v)
-                                           for p in frames]
+        job.update(geometry=g.to_dict(), calibration=cal.id, media=pick.media(), media_ids=pick.media_ids(),
+                   name=name, output_dir=str(folder.resolve()))
         request = folder / (name + ".request.json")
         request.write_text(json.dumps(job, indent=2), encoding="utf-8")
         args = (["--preview"] if preview else []) + ["--job", str(request.resolve())]

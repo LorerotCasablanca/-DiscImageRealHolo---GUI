@@ -2,6 +2,7 @@ import json
 from copy import deepcopy
 
 import pytest
+from PIL import Image
 from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QMessageBox
@@ -60,6 +61,45 @@ def preview_result(entries, shared):
                 "frame_count": 100, "shared": {"1": shared} if i == 1 and shared else {}, "in_band": True}
                for i, e in enumerate(entries)]
     return {"patches": patches, "overlaps": ["Shared frames"] if shared else []}
+
+
+def test_mixed_snapshots_keep_different_effects_and_link_only_saved_patches(disc, tmp_path):
+    window, hpanel, messages = disc
+    tab = window.compute
+    m = tab.panels["mixed"]
+    files = []
+    for i in range(3):
+        path = tmp_path / f"frame{i}.png"
+        Image.new("L", (20, 20), i * 100).save(path)
+        files.append(str(path))
+    m.switch("lenticular")
+    panel = tab.panel()
+    panel.views_made({"frames": files, "width_mm": 12, "aspect": 1}, (0, -41))
+    panel.mix_btn.click()
+    assert tab.panel() is m and m.pictures[0]["inputs"] == files
+    m.switch("lenticular")
+    panel.images.setCurrentRow(2)
+    panel._remove()
+    panel.effect.setCurrentIndex(panel.effect.findData("flip"))
+    panel.mix_btn.click()
+    assert not messages and not m.problems()
+    assert [p["effect"] for p in m.pictures] == ["animation", "flip"]
+    m.move_clock(m.position.findData(180.0))
+    assert "overlap" in m.problems()[0]
+    assert tab.history(True) and not m.problems()
+    m.move_clock(m.position.findData(270.0))
+    assert m.pictures[1]["placement"]["x_mm"] == -43
+    assert m.pictures[0]["inputs"] == files
+    assert json.loads(m.saved.read_text(encoding="utf-8"))["pictures"] == m.pictures
+    m.command(tmp_path, "combo")
+    request = json.loads((tmp_path / "combo.request.json").read_text(encoding="utf-8"))
+    assert request["pictures"] == m.pictures
+    assert [p["id"] for p in request["patches"]] == [e["id"] for e in hpanel.holograms]
+    m.include.setChecked(False)
+    m.command(tmp_path, "pictures")
+    assert json.loads((tmp_path / "pictures.request.json").read_text(encoding="utf-8"))["patches"] == []
+    assert tab.history(True) and m.entries() == hpanel.holograms
+    assert tab.history(False) and not m.entries()
 
 
 def test_drag_saved_corner_preserves_other_rows_and_draft(disc):

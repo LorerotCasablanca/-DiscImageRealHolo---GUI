@@ -25,7 +25,7 @@ A cancelled or killed worker therefore never leaves a sidecar next to a partial 
   "app_job": {
     "format": "discimagerealholo-job",  // fixed
     "version": 1,                        // this document
-    "mode": "hologram",                  // hologram | classic | lenticular | color
+    "mode": "hologram",                  // hologram | classic | lenticular | color | mixed
     "effect": "window",                  // mode-specific sub-type, e.g. stereo, bw_animation, color_flip, patch, window
     "engine": "realholo",                // realholo | dds | classic
     "engine_version": "...",             // free text (commit, version)
@@ -70,7 +70,7 @@ Field rules:
   `wgs`, `sgd` or `mpgs` (the experimental multi-plane Gerchberg-Saxton); an `mpgs` sidecar also has `multiplane`
   (`layers`, `depth_mm` of every layer, `points` per layer, sweep `order`), and its `gs_history` records carry the
   per-layer figures (`layers`, `cv_layers`, `next_layer`).
-- A mixed DVD-R is still a `hologram` / `patch` job. `parameters.classic_mix` holds `priority` and an ordered
+- The scene editor's Classic background with one hologram is a `hologram` / `patch` job. `parameters.classic_mix` holds `priority` and an ordered
   `photos` list (`file`, `x_mm`, `y_mm`, `width_mm`, `height_mm`, `rotation_deg`; last photo on top).
   `reserved_box_mm` is `[x_min, x_max, y_min, y_max]` in the same disc coordinates. Photo textures are sampled
   on the **hologram's** spiral outside that box, before inserting the hologram frames and solving PO parity.
@@ -92,8 +92,15 @@ Field rules:
   When `true`, the first patch claiming a sync frame keeps it; subsequent patches exclude it before pairing
   points or wires with frames. Each patch's `frames` counts retained frames and `clipped_frames` counts
   those lost to earlier patches. The saved `frames.npy` arrays are disjoint. Keep them with `patch.json`:
-  the simulator uses the retained frame numbers for clipped patches. Classic photos cannot be mixed with
-  several holograms.
+  the simulator uses the retained frame numbers for clipped patches.
+- **Mixed** jobs (`app_job.mode: "mixed"`) have a full DVD-R image. The patch worker request adds `pictures`
+  (each picture's mode, effect, ordered inputs, optional input transforms, placement and parameters) to an
+  optional `patches` list. DDS prepares its objects together in a separate process. Classic photos share
+  a tone profile. `placement.pictures`, `parameters.pictures` and `picture_boxes_mm` follow input order.
+  The writer reserves whole frames around these boxes, including a guard margin; neither patches nor parity
+  adjustments can use these data frames. `picture_sha256` covers their payload bytes in disc order before
+  inserting patches and is checked after steering. `sha256` covers the final ISO. Only this last image has
+  a burnable sidecar. `previews.layout` is geometric; `previews.simulated` shows the DDS eyes only.
 
 **Legacy files.** Sidecars written by the command-line hologram engine before this format have no `app_job`. A sidecar
 whose `kind` starts with `realholo` is read as `mode = hologram`, `engine = realholo`; a missing `media` means `dvd-r`;

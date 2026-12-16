@@ -27,7 +27,7 @@ Design for one lamp and viewer using an NVIDIA GPU and compatible driver. No dis
 
 ## Several holograms on one DVD
 
-Set up each patch, choose **Position on the disc** and press **Add to disc**. Pick 12, 1:30, 3, 4:30, 6, 7:30, 9 or 10:30, or **Other angle** (degrees clockwise from 12 on the recorded side). **Holograms on this disc** keeps each scene across restarts. Double-click to rename. **Edit** loads a row; **Replace** saves panel changes. No Classic photos or whole-disc windows here.
+Set up each patch, choose **Position on the disc** and press **Add to disc**. Pick 12, 1:30, 3, 4:30, 6, 7:30, 9 or 10:30, or **Other angle** (degrees clockwise from 12 on the recorded side). **Holograms on this disc** keeps each scene across restarts. Double-click to rename. **Edit** loads a row; **Replace** saves panel changes. No whole-disc windows. Use **Mixed** for separate photos, flips and animations alongside this list.
 
 **Preview target** checks the panel only. **Preview the whole disc** measures all recording footprints (dashes are estimates). A footprint includes the viewing zone and may be larger than the target. **Compute** checks an unverified list for shared DVD frames before optimisation, then writes the list, not the panel, into one ISO. Path tracing can take minutes.
 
