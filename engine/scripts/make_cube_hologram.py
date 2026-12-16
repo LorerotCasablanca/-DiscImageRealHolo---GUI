@@ -125,6 +125,8 @@ def parse():
     sc = ap.add_argument_group("scene targets (--target *.xml, realholo.scene)")
     sc.add_argument("--max-depth", type=float, default=40.0,
                     help="deepest point behind the disc, mm (negative: the farthest point that far in front of it)")
+    sc.add_argument("--center-depth", action="store_true",
+                    help="centre the scene on the disc plane; --near and --max-depth must be opposite limits")
     sc.add_argument("--depth-scale", type=float, default=0.0,
                     help="depth / width of the scene on the disc against the original (0: auto, 1 when the scene "
                          "fits within --max-depth, else compressed down to 0.1 before it is made smaller; "
@@ -214,7 +216,7 @@ def main():
         from realholo import scene as sc
         opt = sc.SceneOptions(near_mm=a.near, max_depth_mm=a.max_depth, depth_scale=a.depth_scale, size_mm=a.outer,
                               eye_samples=a.eye_samples, sample_eyes=a.sample_eyes, spp=a.spp, channel=a.channel,
-                              max_bounces=a.max_bounces, seed=a.seed)
+                              max_bounces=a.max_bounces, seed=a.seed, center_depth=a.center_depth)
         cloud, d, scene_info = sc.trace_scene(path, d, preset, opt, say=say)
         if a.radius:
             d = dataclasses.replace(d, center_mm=(0.0, a.radius))

@@ -182,6 +182,14 @@ def t_occlusion():
         d = Design(row_mm=0.15, spacing_mm=0.1, eyebox_mm=100.0, lamp_distance_mm=800.0)
         opt = sc.SceneOptions(size_mm=12.0, eye_samples=9, sample_eyes=3, spp=4, depth_scale=1.0, max_depth_mm=60.0)
         cloud, _, info = sc.trace_scene(path, d, resolve_preset(PRESET), opt, say=lambda *_: None)
+        for centred in (False, True):
+            opt = sc.SceneOptions(size_mm=5.0, eye_samples=5, spp=2, near_mm=-12.0,
+                                  max_depth_mm=12.0 if centred else -1.0, center_depth=centred)
+            points, _, _ = sc.trace_scene(path, d, resolve_preset(PRESET), opt, say=lambda *_: None)
+            lo, hi = points["d"].min(), points["d"].max()
+            check("shallow patch centred on the disc" if centred else "relief patch wholly in front",
+                  lo < 0 < hi and abs(lo + hi) < 0.2 if centred else lo < hi < 0,
+                  f"({lo:.2f} to {hi:.2f} mm)")
     L = cloud["L"]
     wall = cloud["d"] > np.percentile(cloud["d"], 50)
     left_only = int((wall & (L[:, 0] > 0) & (L[:, -1] == 0)).sum())

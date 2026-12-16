@@ -196,7 +196,13 @@ def test_depth_placement_sets_relief_depths_and_checks_their_order():
         assert "A point 12 mm from the disc" in p.depth_hint.text()
         args = [str(a) for a in p.engine_args()]
         assert (args[args.index("--near") + 1], args[args.index("--max-depth") + 1]) == ("-12.0", "12.0")
+        assert "--center-depth" in args
+        p.preview_info = {"fitted": {"depth_mm": [-2.0, 1.9]}}
+        p.preview_key = p.settings_key()
+        p._show_depth()
+        assert "Preview: nearest point 2 mm in front of the disc, farthest 1.9 mm behind" in p.depth_hint.text()
         p.max_depth.setValue(-15.0)
+        assert "Preview:" not in p.depth_hint.text() and "--center-depth" not in p.engine_args()
         assert any("Deepest point must be farther" in m for m in p.problems())
     finally:
         window.close()

@@ -227,8 +227,11 @@ def install_hooks(engine, scene, preview, t, mixture=None, usable=None):
             def scene_size(args, value):
                 scale = (value[2].get("map") or {}).get("mm_per_scene_unit")
                 if scale and getattr(t, "scene_side", None):
+                    depth = value[0]["d"]
                     t.fitted = {"size_mm": round(float(scale) * t.scene_side, 3),
                                 "radius_mm": round(float(value[1].center_mm[1]), 3)}
+                    if len(depth):
+                        t.fitted["depth_mm"] = [float(depth.min()), float(depth.max())]
             hook(sc, "fit_scene", after=scene_side)
             hook(sc, "trace_scene", after=scene_size)
     if engine == "patch":

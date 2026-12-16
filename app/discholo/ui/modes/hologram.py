@@ -605,7 +605,7 @@ class HologramPanel(ModePanel):
         self.radius.valueChanged.connect(self._size_edited)
         self.scene_source.currentIndexChanged.connect(self._edited)
         for wdg in (self.inner_ratio, self.yaw, self.pitch, self.marker, self.ls_yaw, self.ls_pitch, self.angle,
-                    self.near, self.max_depth, self.max_front, self.eye_samples, self.spp, self.bounces):
+                    self.max_front, self.eye_samples, self.spp, self.bounces):
             wdg.valueChanged.connect(self._edited)
         self.channel.currentIndexChanged.connect(self._edited)
         self.depth_place.currentIndexChanged.connect(self._placement_chosen)
@@ -683,8 +683,10 @@ class HologramPanel(ModePanel):
         self.common_form.setRowVisible(self.max_front, not patch)
         self.common_form.setRowVisible(self.max_depth, self.is_scene())
         self.common_form.setRowVisible(self.depth_hint, patch)
+        self.depth_place.model().item(self.depth_place.findData("through")).setEnabled(key == "scene")
         placed = DEPTH_PRESETS.get(self.depth_place.currentData())
         self.max_depth.setValue(150.0 if not patch else placed[1] if placed else 40.0)
+        self._depth_edited()
         self.auto_angle.setEnabled(patch)
         self.angle.setEnabled(patch and not self.auto_angle.isChecked())
         self.scene_form.setRowVisible(self.scene_file, self.scene_source.currentData() == "file")
@@ -781,7 +783,8 @@ class HologramPanel(ModePanel):
         near, far = self.near.value(), self.max_depth.value()
         scene = self.is_scene()
         match = next((k for k, (n, f) in DEPTH_PRESETS.items()
-                      if abs(n - near) < 1e-6 and (not scene or abs(f - far) < 1e-6)), "custom")
+                      if (scene or k != "through") and abs(n - near) < 1e-6 and (not scene or abs(f - far) < 1e-6)),
+                     "custom")
         self.depth_place.blockSignals(True)
         self.depth_place.setCurrentIndex(self.depth_place.findData(match))
         self.depth_place.blockSignals(False)
@@ -795,14 +798,20 @@ class HologramPanel(ModePanel):
             if abs(v) < 0.05:
                 return "on the disc"
             return f"{abs(v):g} mm {'in front of' if v < 0 else 'behind'} the disc"
-        if scene:
-            text = f"Nearest point {where(near)}, farthest {where(far)}."
+        measured = (self.preview_info.get("fitted") or {}).get("depth_mm") if scene and self.preview_current() else None
+        if measured:
+            near, far = (round(v, 2) for v in measured)
+            text = f"Preview: nearest point {where(near)}, farthest {where(far)}."
+        elif scene:
+            text = f"Nearest point {where(near)}, depth limit {where(far)}."
             if far <= near:
                 text += " The deepest point must be farther than the nearest one."
+            elif self.depth_place.currentData() == "through":
+                text = f"Centred on the disc, up to {far:g} mm on each side. Preview target shows the actual depths."
             elif far < 0:
                 text += " The whole scene comes out of the disc (a relief)."
             elif near < 0:
-                text += " The front of the scene comes out of the disc, the rest is behind it."
+                text += " The scene can extend behind the disc. Preview target shows the actual depths."
         else:
             text = f"Nearest point {where(near)}."
             if near < 0:
@@ -822,6 +831,7 @@ class HologramPanel(ModePanel):
             entry["measured"] = False
         self._refresh_list()
         if self.active:
+            self._show_depth()
             self._draw()
             self.changed.emit()
 
@@ -1749,6 +1759,8 @@ class HologramPanel(ModePanel):
                 args += ["--max-depth", self.max_depth.value(), "--eye-samples", self.eye_samples.value(),
                          "--spp", self.spp.value(), "--channel", self.channel.currentData(),
                          "--max-bounces", self.bounces.value()]
+                if (self.near.value(), self.max_depth.value()) == DEPTH_PRESETS["through"]:
+                    args.append("--center-depth")
             if m == "wgs-wire":
                 args += ["--method", "wire", "--optimizer", "wgs"]
             elif m == "wgs-points":
@@ -1895,6 +1907,7 @@ class HologramPanel(ModePanel):
             self.ctx.target_view.set_path(prev.get("target"))
             self.setup_view.set_path(prev.get("layout"))
             self._show_angle()
+            self._show_depth()
             self._draw()
             self.changed.emit()
             self.ctx.show_tab(self.ctx.canvas if self.engine() == "patch" else self.ctx.target_view)
