@@ -176,6 +176,32 @@ def test_auto_fit_commits_only_verified_sizes_and_preserves_centres(disc, monkey
     assert not candidates
 
 
+def test_depth_placement_sets_relief_depths_and_checks_their_order():
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow(probe_on_start=False)
+    try:
+        p = hologram_panel(window)
+        p.depth_place.setCurrentIndex(p.depth_place.findData("front"))
+        assert (p.near.value(), p.max_depth.value()) == (-20.0, -1.0)
+        args = [str(a) for a in p.engine_args()]
+        assert args[args.index("--near") + 1] == "-20.0"
+        assert "20 mm in front of the disc" in p.depth_hint.text()
+        assert "widens by about 0.3 mm with a red LED" in p.depth_hint.text()
+        assert "rainbow up to 3.5 mm long in white light" in p.depth_hint.text()
+        p.near.setValue(3.0)
+        assert p.depth_place.currentData() == "custom" and "3 mm behind the disc" in p.depth_hint.text()
+        p.effect.setCurrentIndex(p.effect.findData("scene"))
+        p.depth_place.setCurrentIndex(p.depth_place.findData("through"))
+        assert "A point 12 mm from the disc" in p.depth_hint.text()
+        args = [str(a) for a in p.engine_args()]
+        assert (args[args.index("--near") + 1], args[args.index("--max-depth") + 1]) == ("-12.0", "12.0")
+        p.max_depth.setValue(-15.0)
+        assert any("Deepest point must be farther" in m for m in p.problems())
+    finally:
+        window.close()
+        app.processEvents()
+
+
 def test_holograms_on_the_disc_list_make_one_job(tmp_path, monkeypatch):
     app = QApplication.instance() or QApplication([])
     messages = []

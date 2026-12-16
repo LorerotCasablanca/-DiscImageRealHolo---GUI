@@ -11,7 +11,8 @@
 
 ## Shape and illumination
 
-- **Inner / outer** changes the second cube's size relative to the first. **Yaw** turns sideways and **Pitch** tips up or down. **Nearest depth** moves the nearest point behind the disc; it does not enlarge the cube.
+- **Inner / outer** changes the second cube's size relative to the first. **Yaw** turns sideways and **Pitch** tips up or down. **Nearest depth** sets how far the nearest point is from the disc; it does not enlarge the cube.
+- **Depth placement** chooses where the target floats: **Behind the disc (depth)** (6 to 40 mm behind), **Out of the disc (relief)** (20 to 1 mm in front, between you and the disc) or **Through the disc (half out, half in)** (12 mm in front to 12 mm behind). It fills in **Nearest depth** and, for a 3D scene, **Deepest point**; negative values are in front of the disc. The grey line below says in words where the target is. With **3D weighted Gerchberg-Saxton, wires** a relief drawing stays wholly in front of the disc, so its size is limited by the nearest depth. When the eye moves, a point in front moves the opposite way to the eye and a point behind moves the same way; both blur more in white light the farther they are from the disc.
 - Start with the **650 nm red** preset: lamp **800 mm**, viewer **400 mm**, viewing zone **100 mm**. **Auto** chooses an angle the spiral can encode.
 - A broader LED spectrum can blur depth. Use the optional LED simulation to compare. **Never look into a laser beam or its reflection from the disc.**
 

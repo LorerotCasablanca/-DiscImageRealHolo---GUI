@@ -96,7 +96,9 @@ def parse():
                     help="size of the target, mm: the outer cube's edge, a line set's longest side, a scene's width "
                          "(0: the largest that fits)")
     ap.add_argument("--inner-ratio", type=float, default=0.45, help="inner cube edge / outer (0: none)")
-    ap.add_argument("--near", type=float, default=6.0, help="depth of the nearest point behind the disc, mm")
+    ap.add_argument("--near", type=float, default=6.0,
+                    help="depth of the nearest point behind the disc, mm; negative: that far in front of the disc (a "
+                         "relief: the target comes out of the disc; with --method wire it lies wholly in front)")
     ap.add_argument("--yaw", type=float, default=None, help="turn of the cubes / line set about the vertical, deg "
                                                             "(default 35 for the cubes, 0 for a line set)")
     ap.add_argument("--pitch", type=float, default=None, help="turn about the horizontal, deg (25 for the cubes, 0)")
@@ -121,7 +123,8 @@ def parse():
                     help="build and validate the patch geometry without pairing points or optimising any bytes")
     ap.add_argument("--simulate", action="store_true", help="simulate the eye views from the written image")
     sc = ap.add_argument_group("scene targets (--target *.xml, realholo.scene)")
-    sc.add_argument("--max-depth", type=float, default=40.0, help="deepest point behind the disc, mm")
+    sc.add_argument("--max-depth", type=float, default=40.0,
+                    help="deepest point behind the disc, mm (negative: the farthest point that far in front of it)")
     sc.add_argument("--depth-scale", type=float, default=0.0,
                     help="depth / width of the scene on the disc against the original (0: auto, 1 when the scene "
                          "fits within --max-depth, else compressed down to 0.1 before it is made smaller; "
@@ -222,10 +225,12 @@ def main():
         with open(os.path.join(a.out, "scene_fit.json"), "w", encoding="utf-8") as fh:
             json.dump(scene_info, fh, indent=1)
     else:
+        # a wire stays on one side of the disc: in front of it, the whole drawing in front
+        far = -d.d_min_mm if a.method == "wire" and a.near < 0 else None
         if kind == "cubes":
             edge = a.outer
             if edge <= 0:
-                edge, yc = fit.fit_cubes(d, preset, a.inner_ratio, yaw, pitch, a.near)
+                edge, yc = fit.fit_cubes(d, preset, a.inner_ratio, yaw, pitch, a.near, far_mm=far)
                 d = dataclasses.replace(d, center_mm=(0.0, a.radius or yc))
                 say(f"largest outer cube: edge {edge} mm, patch centre {d.center_mm[1]} mm from the hub")
             pts, lines = fit.cubes_lineset(edge, a.inner_ratio, yaw, pitch, a.near)
@@ -236,11 +241,15 @@ def main():
             raw, lines = fit.load_lineset(path)
             size = a.outer
             if size <= 0:
-                size, yc = fit.fit_lineset(d, preset, raw, lines, yaw, pitch, a.near)
+                size, yc = fit.fit_lineset(d, preset, raw, lines, yaw, pitch, a.near, far_mm=far)
                 d = dataclasses.replace(d, center_mm=(0.0, a.radius or yc))
                 say(f"largest line set: {size} mm on its longest side, patch centre {d.center_mm[1]} mm from the hub")
             pts = fit.place_lineset(raw, size, yaw, pitch, a.near)
             text = f"the wire drawing “{stem}” ({len(lines)} lines, {num(size)} mm on its longest side)"
+        if far is not None and -float(pts[:, 2].min()) > far:
+            raise SystemExit(f"with --near {a.near:g} the wires reach {-float(pts[:, 2].min()):+.1f} mm (behind the "
+                             f"disc); the wire method keeps a drawing wholly in front ({far:+.1f} mm at most): make "
+                             f"it smaller (--outer), bring --near farther out, or use --method points")
         if a.method == "wire":
             wires = target.lineset_to_wires(pts, lines, a.thickness)
             if a.marker > 0:

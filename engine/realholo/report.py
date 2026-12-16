@@ -160,6 +160,25 @@ def arcs_text(arcs):
     return "\n".join(out) + "\n"
 
 
+def depth_text(near, far):
+    """The viewing key's sentence on where a patch target is (depths in mm, < 0: in front of the disc) and how to tell
+    it against the disc's own surface."""
+    if near >= 0:
+        return (f"Everything stands **behind** the disc, as\nbehind a window: the nearest point at {near:.0f} mm, the "
+                f"farthest at {far:.0f} mm.",
+                "against the disc's own surface (its edge, the hub, a speck of dust) the drawing follows your head: it "
+                "is behind the disc")
+    if far <= 0:
+        return (f"Everything stands **in front of** the disc, between you and it (a relief): from {it(-far)} to\n"
+                f"{it(-near)} mm towards you.",
+                "against the disc's own surface (its edge, the hub, a speck of dust) the drawing moves the opposite "
+                "way to your head: it is in front of the disc")
+    return (f"The target **straddles** the disc: from {it(-near)} mm in front of it (towards you) to {it(far)} mm\n"
+            f"behind it.",
+            "against the disc's own surface what is in front of the disc moves the opposite way to your head and what "
+            "is behind it follows your head")
+
+
 def write_key(eng, meta, path, iso_path):
     d = eng.design
     medium = medium_of(meta)
@@ -218,7 +237,11 @@ def write_key(eng, meta, path, iso_path):
                       f"of the disc ({it(mk['depth_mm'], 0)} mm behind): it is a fully written area, easier to find than "
                       f"a line, and it does not move when you move your head. Look for it first.\n")
     lum = luminance_per_irradiance(d, eff)
-    blur_far, blur_near = (v * d.carrier_u * 20.0 / d.wavelength_nm for v in (far, near))
+    deep = max(abs(near), abs(far))                                  # the points farthest from the disc
+    shallow = 0.0 if near < 0 < far else min(abs(near), abs(far))    # and those nearest to it
+    blur_far, blur_near = (v * d.carrier_u * 20.0 / d.wavelength_nm for v in (deep, shallow))
+    white_far, white_near = (v * d.carrier_u * 250.0 / d.wavelength_nm for v in (deep, shallow))   # 430-680 nm
+    where, cue = depth_text(near, far)
     slack = 0.5 * (d.eyebox_mm - 65.0)
     lens_mm = 3.0 * d.lamp_distance_mm / (SPOT_M * 1e3)
     rows = "\n".join(f"| {name} | {it(irr)} | {it(lum * irr)} |" for name, irr in SOURCES)
@@ -256,8 +279,7 @@ SHA-256: `{meta.get('sha256', '')}`. Calibration: `{meta['geometry']['id']}`.
 ## What it contains
 
 {(lambda t: t[:1].upper() + t[1:])(meta.get('target_text', 'Wireframe'))}. The drawing covers {w:.0f} × {h:.0f} mm at {clock_text(d.angle_deg)}, from
-{cy + c['ycr'].min():.0f} to {cy + c['ycr'].max():.0f} mm from the centre of the disc. Everything stands **behind** the disc, as
-behind a window: the nearest point at {near:.0f} mm, the farthest at {far:.0f} mm.
+{cy + c['ycr'].min():.0f} to {cy + c['ycr'].max():.0f} mm from the centre of the disc. {where}
 
 Binary-amplitude Fresnel hologram with horizontal parallax only, computed for λ = {d.wavelength_nm:.0f} nm.
 {how}
@@ -298,6 +320,7 @@ Binary-amplitude Fresnel hologram with horizontal parallax only, computed for λ
   in the angle of the source moves it by {d.eye_distance_mm * math.radians(1.0):.0f} mm. The quickest way to
   find it: head and source still, **slowly rotate the disc about its vertical axis** by a few degrees.
 - Move your head left and right: {move}. Up and down the image does not change (no vertical parallax).
+- To tell where it stands, {cue}.
 {arcs_text(meta.get('filler_lines'))}- The specular reflection of the source leaves {d.lamp_angle_deg:.0f}° to your **left**: do not look into it.
 
 ### Source
@@ -306,9 +329,9 @@ Binary-amplitude Fresnel hologram with horizontal parallax only, computed for λ
 |---|---|
 | Diode laser 635–660 nm, 1–5 mW, made divergent with a lens of about {lens_mm:.0f} mm focal length (positive or negative) right after the collimator: a 3 mm beam covers 4–5 cm on the disc at {d.lamp_distance_mm / 10:.0f} cm | Sharp lines at all depths, with graininess (speckle). **First choice.** |
 | HeNe 633 nm expanded the same way | As above; the viewing zone moves by {abs(d.carrier_u * (d.wavelength_nm - 633.0) / d.wavelength_nm * d.eye_distance_mm):.0f} mm, the depth grows by {abs(d.wavelength_nm / 633.0 - 1.0) * 100:.0f} % |
-| **Bare** red power LED (620–660 nm, 1–3 W), with no lens or diffuser, at 40–60 cm | More light and little speckle; the far lines widen because of the 20 nm band: about {it(blur_far)} mm at the back, {it(blur_near)} mm at the front. The source must stay small: seen from the disc, each mm of emitter at 50 cm adds {it(far / 500.0, 2)} mm of blur at the back |
+| **Bare** red power LED (620–660 nm, 1–3 W), with no lens or diffuser, at 40–60 cm | More light and little speckle; the far lines widen because of the 20 nm band: about {it(blur_far)} mm for the points farthest from the disc, {it(blur_near)} mm for those nearest to it. The source must stay small: seen from the disc, each mm of emitter at 50 cm adds {it(deep / 500.0, 2)} mm of blur to the points farthest from the disc |
 | Several red LEDs in a **vertical** row | Averages the speckle without blurring (vertically the light is diffuse anyway) |
-| White LED, torch | No: each colour leaves at a different angle and {subject} {"turn" if cubes else "turns"} into a rainbow centimetres wide |
+| White LED, torch | Only near the disc: each colour leaves at a different angle, so every point smears sideways into a rainbow up to {it(white_far)} mm long for the points farthest from the disc and {it(white_near)} mm for those nearest to it (its bright core is about half as long), with the colours in opposite order behind the disc and in front of it; within 1–2 mm of the disc {subject} {"stay" if cubes else "stays"} fairly sharp. The two eyes do not get the same colours: the short ones leave the viewing zone first on the lamp's side (simulated: the eye 32 mm towards the lamp gets nothing below about 600 nm, the other eye every colour), and at some head positions the whole written area lights up in a blue or green band, in the simulation up to 15 times brighter than the lines, which then show dark. The red part of the image keeps the right depth |
 
 Expected brightness, an order-of-magnitude estimate.{dimmer} If {pct(eff)} % of the light goes into the image (to be
 measured: between {pct(0.2 * eff)} and {pct(2 * eff)} % depending on the contrast of the marks at {d.wavelength_nm:.0f} nm), a fully written area like the

@@ -75,6 +75,15 @@ LIGHT_PRESETS = [
 ]
 SOURCE_TYPES = [("laser", "Laser pointer (point source)"), ("led", "Red LED torch (small source)")]
 
+# where a patch target sits against the disc: key, label; and its (nearest, farthest) depth, mm (< 0: in front)
+DEPTH_PLACEMENTS = [("behind", "Behind the disc (depth)"), ("front", "Out of the disc (relief)"),
+                    ("through", "Through the disc (half out, half in)"), ("custom", "Custom")]
+DEPTH_PRESETS = {"behind": (6.0, 40.0), "front": (-20.0, -1.0), "through": (-12.0, 12.0)}
+# sideways smear of a point per mm of its distance from the disc: carrier u ~ 0.46 (lamp at ~27 degrees) times the
+# source's band over 650 nm; a red LED spans ~20 nm, a white LED ~250 nm (430-680 nm)
+LED_SMEAR_PER_MM = 0.46 * 20.0 / 650.0
+WHITE_SMEAR_PER_MM = 0.46 * 250.0 / 650.0
+
 # frame of the patch against the target's size, before a preview measured it (two cubes, the engine's defaults)
 DEFAULT_FRAME = {"kx": 1.625, "ky": 1.44, "dy": -0.016, "cx": 0.0}
 
@@ -360,11 +369,24 @@ class HologramPanel(ModePanel):
                                             "path traced (more: smoother parallax, slower).")
         self.spp = ispin(1, 256, 16, "Paths per point and eye position (more: less noise, slower).")
         self.bounces = ispin(1, 16, 6, "Longest light path of the path tracer.")
-        self.near = dspin(0.5, 100, 6.0, " mm", 0.5, 1, "Depth of the target's point nearest to the disc, behind it.")
-        self.max_depth = dspin(5, 300, 40.0, " mm", 5, 0, "Deepest point behind the disc. Patch scenes deeper than "
-                                                          "this are compressed in depth.")
+        self.near = dspin(-150, 100, 6.0, " mm", 0.5, 1,
+                          "Distance from the disc of the target's point nearest to you: positive behind the disc, "
+                          "negative in front of it (the target comes out of the disc, a relief).")
+        self.max_depth = dspin(-150, 300, 40.0, " mm", 5, 0,
+                               "Patch scene: the farthest point, positive behind the disc, negative in front of it. "
+                               "Patch scenes deeper than the room between the nearest and the farthest point are "
+                               "compressed in depth. Whole disc: the deepest point behind the disc.")
         self.max_front = dspin(0, 300, 100.0, " mm", 5, 0, "Whole disc: points farther than this in front of the "
                                                            "disc are left out.")
+        self.depth_place = QComboBox()
+        for key, label in DEPTH_PLACEMENTS:
+            self.depth_place.addItem(label, key)
+        self.depth_place.setToolTip("Where the target sits relative to the disc. Behind: you look into the disc. Out "
+                                  "of the disc: the target floats between you and the disc (a relief). Through: half "
+                                  "in front, half behind. The two depths below are set for you and can be changed.")
+        self.depth_hint = QLabel()
+        self.depth_hint.setWordWrap(True)
+        self.depth_hint.setStyleSheet("color: gray;")
         f.addRow("Scene", self.scene_source)
         f.addRow("Scene file", self.scene_file)
         f.addRow("Colour channel", self.channel)
@@ -374,9 +396,11 @@ class HologramPanel(ModePanel):
         self.scene_form = f
         self.target_stack.addWidget(w)
         common = QFormLayout()
+        common.addRow("Depth placement", self.depth_place)
         common.addRow("Nearest depth", self.near)
         common.addRow("Deepest point", self.max_depth)
         common.addRow("Farthest in front", self.max_front)
+        common.addRow("", self.depth_hint)
         self.common_form = common
         tl.addLayout(common)
         lay.addWidget(self.target_box)
@@ -572,6 +596,9 @@ class HologramPanel(ModePanel):
                     self.near, self.max_depth, self.max_front, self.eye_samples, self.spp, self.bounces):
             wdg.valueChanged.connect(self._edited)
         self.channel.currentIndexChanged.connect(self._edited)
+        self.depth_place.currentIndexChanged.connect(self._placement_chosen)
+        self.near.valueChanged.connect(self._depth_edited)
+        self.max_depth.valueChanged.connect(self._depth_edited)
         self.lineset_file.edit.textChanged.connect(self._edited)
         self.scene_file.edit.textChanged.connect(self._edited)
         for wdg in (self.passes, self.tol, self.patience, self.seed, self.layers):
@@ -627,10 +654,13 @@ class HologramPanel(ModePanel):
                                   "scene": "Target: 3D scene", "window": "Target: 3D scene"}[key])
         patch = self.engine() == "patch"
         self.size_box.setVisible(patch)
+        self.common_form.setRowVisible(self.depth_place, patch)
         self.common_form.setRowVisible(self.near, patch)
         self.common_form.setRowVisible(self.max_front, not patch)
         self.common_form.setRowVisible(self.max_depth, self.is_scene())
-        self.max_depth.setValue(150.0 if not patch else 40.0)
+        self.common_form.setRowVisible(self.depth_hint, patch)
+        placed = DEPTH_PRESETS.get(self.depth_place.currentData())
+        self.max_depth.setValue(150.0 if not patch else placed[1] if placed else 40.0)
         self.auto_angle.setEnabled(patch)
         self.angle.setEnabled(patch and not self.auto_angle.isChecked())
         self.scene_form.setRowVisible(self.scene_file, self.scene_source.currentData() == "file")
@@ -698,6 +728,7 @@ class HologramPanel(ModePanel):
         self.angle.setEnabled(self.engine() == "patch" and not self.auto_angle.isChecked())
         self.scene_form.setRowVisible(self.scene_file, self.scene_source.currentData() == "file")
         self._show_angle()
+        self._show_depth()
         self._disc_note()
         if self.active:
             if self.editor is not None:
@@ -709,6 +740,56 @@ class HologramPanel(ModePanel):
         self.size.setEnabled(not self.auto_size.isChecked())
         self.radius.setEnabled(not self.auto_radius.isChecked())
         self._edited()
+
+    def _placement_chosen(self, *_):
+        depths = DEPTH_PRESETS.get(self.depth_place.currentData())
+        if depths is None:
+            return
+        for w, v in zip((self.near, self.max_depth), depths):
+            w.blockSignals(True)
+            w.setValue(v)
+            w.blockSignals(False)
+        self._depth_edited()
+
+    def _depth_edited(self, *_):
+        """Show the preset the two depths match (else Custom) and say in words where the target is."""
+        near, far = self.near.value(), self.max_depth.value()
+        scene = self.is_scene()
+        match = next((k for k, (n, f) in DEPTH_PRESETS.items()
+                      if abs(n - near) < 1e-6 and (not scene or abs(f - far) < 1e-6)), "custom")
+        self.depth_place.blockSignals(True)
+        self.depth_place.setCurrentIndex(self.depth_place.findData(match))
+        self.depth_place.blockSignals(False)
+        self._edited()
+
+    def _show_depth(self):
+        near, far = self.near.value(), self.max_depth.value()
+        scene = self.is_scene()
+
+        def where(v):
+            if abs(v) < 0.05:
+                return "on the disc"
+            return f"{abs(v):g} mm {'in front of' if v < 0 else 'behind'} the disc"
+        if scene:
+            text = f"Nearest point {where(near)}, farthest {where(far)}."
+            if far <= near:
+                text += " The deepest point must be farther than the nearest one."
+            elif far < 0:
+                text += " The whole scene comes out of the disc (a relief)."
+            elif near < 0:
+                text += " The front of the scene comes out of the disc, the rest is behind it."
+        else:
+            text = f"Nearest point {where(near)}."
+            if near < 0:
+                text += (" With wires the drawing stays wholly in front of the disc, so its size is limited by "
+                         "this distance." if self.method_key() == "wgs-wire" else
+                         " A larger target reaches through the disc to behind it.")
+        reach = max(abs(near), abs(far)) if scene else abs(near)
+        if reach >= 0.05:
+            text += (f" A point {reach:g} mm from the disc stays sharp with a laser, widens by about "
+                     f"{reach * LED_SMEAR_PER_MM:.1f} mm with a red LED and smears into a rainbow up to "
+                     f"{reach * WHITE_SMEAR_PER_MM:.1f} mm long in white light.")
+        self.depth_hint.setText(text)
 
     def _geometry_edited(self):
         self.disc_preview = None
@@ -1424,6 +1505,9 @@ class HologramPanel(ModePanel):
             else:
                 out += self.editor.problems()
         g = self.ctx.picker.geometry()
+        if self.effect_key() == "scene" and self.max_depth.value() <= self.near.value():
+            out.append("The Deepest point must be farther than the Nearest depth (negative values are in front of "
+                       "the disc).")
         layers = self._mixed()
         if layers is not None and layers.photos:
             if self.angle_deg():

@@ -1110,7 +1110,9 @@ class SceneEditor(QWidget):
         else:
             text = ("Patch: the engine scales the arrangement to fit a patch of the disc (its size is set in the "
                     "Size section) and keeps it as the eye sees it. Only the models' places, turns and sizes "
-                    "relative to each other matter here; the nearest point is put at the Nearest depth.")
+                    "relative to each other matter here; the nearest point is put at the Nearest depth. To make the "
+                    "scene come out of the disc (a relief), choose Depth placement: Out of the disc in the hologram "
+                    "settings: moving the models nearer or farther here does not change it.")
         self.note_label.setText(text)
 
     # ---- views ------------------------------------------------------------------------------------------------
