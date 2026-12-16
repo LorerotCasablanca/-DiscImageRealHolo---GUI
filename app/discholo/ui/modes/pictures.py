@@ -77,7 +77,6 @@ class PicturePanel(ModePanel):
         self.active = False
         self.position = Placement(0, 0, 92, 92) if self.key == "classic" else Placement(0, 43, 20, 20)
         self._undo, self._redo = [], []
-        self._base = ([], [], -1)
         self._merge = (None, 0.0)
         self._gesture = False               # a drag on the canvas is under way
         self._refreshing = False
@@ -124,8 +123,6 @@ class PicturePanel(ModePanel):
             canvas = ctx.canvas
             canvas.selection_changed.connect(self._select_from_canvas)
             canvas.others_moved.connect(self._others_moved)
-            canvas.gesture_started.connect(self._gesture_started)
-            canvas.gesture_finished.connect(self._gesture_finished)
             canvas.context_requested.connect(self._context_menu)
             canvas.action_requested.connect(self._canvas_action)
         for keys, slot in ((Qt.Key_Delete, self._remove), ("Ctrl+D", self._duplicate)):
@@ -179,8 +176,11 @@ class PicturePanel(ModePanel):
         else:
             self.images.currentRowChanged.connect(self._refresh)
         ctx.canvas.placement_changed.connect(self._moved)
+        ctx.canvas.gesture_started.connect(self._gesture_started)
+        ctx.canvas.gesture_finished.connect(self._gesture_finished)
         ctx.picker.changed.connect(self._invalidate)
         self._effect_changed()
+        self._base = self._capture()
 
     def _effect_changed(self, *_):
         _, key, lo, hi = self.effects[self.effect.currentIndex()]
@@ -191,8 +191,9 @@ class PicturePanel(ModePanel):
         if self.key != "classic":
             x, y = (43, 0) if key in ("flip", "colorflip") else (0, 43)
             self.position = Placement(x, y, self.position.width_mm, self.position.height_mm, 0)
-        if self.active:
+        if self.active and not self._refreshing:
             self._refresh()
+            self._commit()
 
     def _files(self):
         return [self.images.item(i).data(Qt.UserRole) for i in range(self.images.count())]
@@ -407,17 +408,19 @@ class PicturePanel(ModePanel):
     def _fit_selected(self):
         self._edit_selection(lambda p: fit_ring(p, self.ctx.canvas.outer_mm))
 
-    # ---- Classic collage: undo and redo ------------------------------------------------------------------------
+    # ---- Picture lists and their placement: undo and redo ------------------------------------------------------
     def _entries(self):
         return [(self.images.item(i).data(Qt.UserRole), self.images.item(i).data(LAYER_PIXMAP),
                  self.images.item(i).data(LAYER_PLACEMENT)) for i in range(self.images.count())]
 
     def _capture(self):
-        return self._entries(), self._selected_rows(), self.images.currentRow()
+        position = None if self.key == "classic" else self.position
+        return self._entries(), self._selected_rows(), self.images.currentRow(), self.effect.currentIndex(), position
 
     @staticmethod
     def _content_key(state):
-        return [(file, pix.cacheKey() if pix is not None else 0, placement) for file, pix, placement in state[0]]
+        entries = [(file, pix.cacheKey() if pix is not None else 0, placement) for file, pix, placement in state[0]]
+        return entries, state[3:]
 
     def _commit(self, merge=None):
         """Record the collage as it is now as an undo step, unless only the selection changed. Steps with the same
@@ -452,8 +455,12 @@ class PicturePanel(ModePanel):
         self._merge = (None, 0.0)
         return True
 
-    def _load(self, entries, rows, current):
+    def _load(self, entries, rows, current, effect=None, position=None):
         self._refreshing = True
+        if effect is not None:
+            self.effect.setCurrentIndex(effect)
+        if position is not None:
+            self.position = position
         self.images.blockSignals(True)
         self.images.clear()
         for file, pix, placement in entries:
@@ -464,11 +471,12 @@ class PicturePanel(ModePanel):
         self._refresh()
 
     def _gesture_started(self):
-        self._gesture = True
+        self._gesture = self.active
 
     def _gesture_finished(self):
-        self._gesture = False
-        self._commit()
+        if self._gesture:
+            self._gesture = False
+            self._commit()
 
     def _others_moved(self, placements):
         if self.active:
@@ -508,8 +516,8 @@ class PicturePanel(ModePanel):
             if self.key == "classic":
                 if self._primary >= 0 and self._primary < self.images.count():
                     self.images.item(self._primary).setData(LAYER_PLACEMENT, pos)
-                if not self._gesture and not self._refreshing:
-                    self._commit("edit")
+            if not self._gesture and not self._refreshing:
+                self._commit("edit")
             self._invalidate()
 
     def _refresh(self, *_):
@@ -724,8 +732,12 @@ class LenticularPanel(PicturePanel):
         frames = result.get("frames") or []
         if not frames:
             return
-        before = self._capture()
-        self.effect.setCurrentIndex(self.effect.findData("animation"))
+        before = self._base = self._capture()
+        self._refreshing = True
+        try:
+            self.effect.setCurrentIndex(self.effect.findData("animation"))
+        finally:
+            self._refreshing = False
         width = result.get("width_mm") or self.position.width_mm
         self.position = replace(self.position, x_mm=center[0], y_mm=center[1], width_mm=width,
                                 height_mm=width * float(result.get("aspect") or 1.0))

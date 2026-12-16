@@ -53,8 +53,10 @@ def eye_offsets_mm(n, eye_mm=EYE_DISTANCE_MM):
     """Horizontal eye positions (mm, right positive, from the design viewer's centre in front of the hub) that see
     the n frames of a B&W animation designed for 50 cm, and how many frames apart the two eyes are."""
     from dvdgrating import presets
-    u = np.asarray(presets.animation_u(n), dtype=np.float64)
-    return eye_mm * (u - u.mean()), float(presets.frames_apart(n))
+    # Above eight views the writer rounds carrier periods to a fine grid. Keep the cameras evenly spaced.
+    u = presets.animation_u(min(n, 8))
+    half = eye_mm * (u[-1] - u[0]) / 2
+    return np.linspace(-half, half, n), float(presets.frames_apart(n))
 
 
 def frame_times(n, start, end):
@@ -64,28 +66,54 @@ def frame_times(n, start, end):
     return [start + (end - start) * k / (n - 1) for k in range(n)]
 
 
+def video_samples(n, duration_ms, fps, start_s, end_s):
+    """Sample equal times, seeking inside each chosen frame: Qt can return the previous one at a boundary."""
+    frame_ms = 1000.0 / fps
+    last = max(0, round(duration_ms / frame_ms) - 1)
+    end = last if end_s is None or end_s <= 0 else min(end_s * fps, last)
+    start = max(0.0, min(start_s * fps, end))
+    count = min(n, math.floor(end) - math.floor(start) + 1)
+    if count < 2:
+        raise ValueError("The chosen stretch holds a single frame: choose a longer one.")
+    return [min(duration_ms - 1, round((math.floor(t + 1e-8) + 0.5) * frame_ms))
+            for t in frame_times(count, start, end)]
+
+
 # ---------------------------------------------------------------- videos and animated images
-def animated_frames(path, n, start_s=0.0, end_s=None):
+def animated_frames(path, n, start_s=0.0, end_s=None, progress=None):
     """(PIL images, note) n frames of an animated image at equal steps of time."""
     with Image.open(path) as im:
-        frames, starts, t = [], [], 0.0
-        for frame in ImageSequence.Iterator(im):
+        starts, t = [], 0.0
+        poster = int(bool(im.info.get("default_image")))
+        for index, frame in enumerate(ImageSequence.Iterator(im)):
+            if index < poster:
+                continue
+            frame.load()
             starts.append(t)
             t += max(float(frame.info.get("duration", 100) or 100), 1.0) / 1000.0
-            rgba = frame.convert("RGBA")
-            black = Image.new("RGBA", rgba.size, (0, 0, 0, 255))
-            frames.append(Image.alpha_composite(black, rgba).convert("RGB"))
-    if len(frames) < 2:
+    if len(starts) < 2:
         raise ValueError(f"{Path(path).name} is not animated: use a video, a GIF or a 3D scene with several frames.")
     end = starts[-1] if end_s is None or end_s <= 0 else min(float(end_s), starts[-1])
     start = max(0.0, min(float(start_s), end))
-    picks = sorted({int(np.searchsorted(starts, t, side="right") - 1) for t in frame_times(n, start, end)})
-    if len(picks) < 2:
+    first, last = np.searchsorted(starts, [start, end], side="right") - 1
+    count = min(n, int(last - first + 1))
+    if count < 2:
         raise ValueError("The chosen stretch holds a single frame: choose a longer one.")
-    note = None
-    if len(picks) < n:
-        note = f"The chosen stretch has only {len(picks)} different frames, so {len(picks)} views were made."
-    return [frames[i] for i in picks], note
+    note = f"The chosen stretch has only {count} different frames, so {count} views were made." if count < n else None
+    # A long hold can span several sample times. Reserve enough distinct frames for the remaining views.
+    picks = np.searchsorted(starts, frame_times(count, start, end), side="right") - 1
+    frames = []
+    with Image.open(path) as im:
+        for k, pick in enumerate(picks):
+            chosen = min(max(int(pick), first), last - (count - k - 1))
+            first = chosen + 1
+            im.seek(int(chosen) + poster)
+            rgba = im.convert("RGBA")
+            black = Image.new("RGBA", rgba.size, (0, 0, 0, 255))
+            frames.append(Image.alpha_composite(black, rgba).convert("RGB"))
+            if progress:
+                progress((k + 1) / count)
+    return frames, note
 
 
 def video_frames(path, n, start_s=0.0, end_s=None, progress=None):
@@ -107,6 +135,8 @@ def video_frames(path, n, start_s=0.0, end_s=None, progress=None):
         t0 = time.monotonic()
         while not done() and not errors and time.monotonic() - t0 < seconds:
             loop.processEvents(QEventLoop.AllEvents, 20)
+            if not done():
+                time.sleep(0.002)
         return done()
 
     player.setSource(QUrl.fromLocalFile(str(Path(path).resolve())))
@@ -115,34 +145,40 @@ def video_frames(path, n, start_s=0.0, end_s=None, progress=None):
         raise ValueError(f"{Path(path).name}: cannot open this video" + (f" ({errors[0]})" if errors else "") + ".")
     fps = float(player.metaData().value(QMediaMetaData.VideoFrameRate) or 0) or 25.0
     frame_ms = 1000.0 / fps
-    last = max(0.0, player.duration() - frame_ms)
-    end = last if end_s is None or end_s <= 0 else min(float(end_s) * 1000.0, last)
-    start = max(0.0, min(float(start_s) * 1000.0, end))
-    available = int((end - start) / frame_ms) + 1
-    note = None
-    if available < n:
-        note = f"The chosen stretch has only {available} frames, so {available} views were made."
-        n = max(2, available)
+    times = video_samples(n, player.duration(), fps, start_s, end_s)
     player.pause()
     images = []
-    for k, t in enumerate(frame_times(n, start, end)):
+    previous = None
+    for k, t in enumerate(times):
         latest[0] = None
-        player.setPosition(int(round(t)))
+        player.setPosition(t)
 
         def arrived():
             f = latest[0]
-            return f is not None and f.isValid() and abs(f.startTime() / 1000.0 - t) <= 1.5 * frame_ms + 5
+            if f is None or not f.isValid():
+                return False
+            end = f.endTime() if f.endTime() > f.startTime() else f.startTime() + frame_ms * 1000
+            return f.startTime() <= t * 1000 <= end
 
-        if not wait(arrived, 10) and (latest[0] is None or not latest[0].isValid()):
+        if not wait(arrived, 10):
             raise ValueError(f"{Path(path).name}: no picture at {t / 1000:.2f} s" + (f" ({errors[0]})" if errors else ""))
-        image = latest[0].toImage().convertToFormat(latest[0].toImage().Format.Format_RGB888)
+        if latest[0].startTime() == previous:
+            continue
+        previous = latest[0].startTime()
+        image = latest[0].toImage()
+        if image.isNull():
+            raise ValueError(f"{Path(path).name}: cannot decode the picture at {t / 1000:.2f} s.")
+        image = image.convertToFormat(image.Format.Format_RGB888)
         w, h, stride = image.width(), image.height(), image.bytesPerLine()
         rows = np.frombuffer(image.constBits(), dtype=np.uint8, count=stride * h).reshape(h, stride)
         images.append(Image.fromarray(rows[:, :3 * w].reshape(h, w, 3).copy(), "RGB"))
         if progress:
-            progress((k + 1) / n)
+            progress((k + 1) / len(times))
     player.stop()
     del app
+    if len(images) < 2:
+        raise ValueError("The chosen stretch holds a single frame: choose a longer one.")
+    note = f"Found {len(images)} distinct video frames for the chosen times instead of {n}." if len(images) < n else None
     return images, note
 
 
@@ -277,13 +313,7 @@ def render_views(path, n, width_mm, depth_mm, placement="front", size_px=480, sp
         # the same samples in every view, so that what noise is left stays put instead of sparkling as the head moves
         jitter = np.random.default_rng(1).random((spp, 2)) if spp > 1 else np.full((1, 2), 0.5)
         batch = max(1, min(spp, 2_000_000 // (nx * ny)))
-        jx, jy = np.meshgrid(np.arange(nx), np.arange(ny))
-        points = []                                         # (X, Y) on the disc of each batch of samples, on the GPU
-        for s0 in range(0, spp, batch):
-            j = jitter[s0:s0 + batch]
-            X = -0.5 * width_mm + (jx.ravel()[None, :] + j[:, :1]) * width_mm / nx
-            Y = 0.5 * height_mm - (jy.ravel()[None, :] + j[:, 1:]) * height_mm / ny
-            points.append((s0, mi.Float(X.ravel().astype(np.float32)), mi.Float(Y.ravel().astype(np.float32))))
+        jx, jy = (mi.Float(a.astype(np.float32)) for a in jitter.T)
         # world direction of the ray from the eye (ex, ey, D) through (X, Y, 0): M (X - ex, Y - ey, -D)
         M = m.to_world[:3, :3] @ np.diag(1.0 / m.lin)
         sampler = mi.load_dict({"type": "independent"})
@@ -291,7 +321,12 @@ def render_views(path, n, width_mm, depth_mm, placement="front", size_px=480, sp
         for v, (ex, ey) in enumerate(eyes_xy):
             o_w = m.design_to_world(np.array([[ex, ey, EYE_DISTANCE_MM]]))[0]
             acc = np.zeros(nx * ny, dtype=np.float64)
-            for s0, X, Y in points:
+            for s0 in range(0, spp, batch):
+                # Build just this batch on the device, not an image-sized pair of arrays for every sample.
+                i = dr.arange(mi.UInt32, nx * ny * min(batch, spp - s0))
+                sample = i // (nx * ny) + dr.opaque(mi.UInt32, s0)
+                X = (mi.Float(i % nx) + dr.gather(mi.Float, jx, sample)) * (width_mm / nx) - 0.5 * width_mm
+                Y = 0.5 * height_mm - (mi.Float(i // nx % ny) + dr.gather(mi.Float, jy, sample)) * (height_mm / ny)
                 dx, dy = X - dr.opaque(mi.Float, float(ex)), Y - float(ey)
                 d = mi.Vector3f(*(float(M[i, 0]) * dx + float(M[i, 1]) * dy - float(M[i, 2] * EYE_DISTANCE_MM)
                                   for i in range(3)))
@@ -300,17 +335,23 @@ def render_views(path, n, width_mm, depth_mm, placement="front", size_px=480, sp
                 li, _, _ = integrator.sample(scene, sampler, ray, None, True)
                 acc += np.array(mi.luminance(li), dtype=np.float64).reshape(-1, nx * ny).sum(0)
                 del li, ray, d, dx, dy
-            views.append((acc / spp).reshape(ny, nx))
+            views.append((acc / spp).reshape(ny, nx).astype(np.float32))
             if progress:
                 progress((v + 1) / n, f"View {v + 1} of {n} (eye {eyes[v]:+.1f} mm)")
-        del points, sampler, integrator, scene
+        del sampler, integrator, scene
         dr.flush_malloc_cache()
-    stack = np.stack(views)
-    lit = stack[stack > 0]
-    white = float(np.percentile(lit, 99.5)) if lit.size else 1.0
-    linear = np.clip(stack / max(white, 1e-12), 0.0, 1.0)
-    srgb = np.where(linear <= 0.0031308, 12.92 * linear, 1.055 * linear ** (1 / 2.4) - 0.055)
-    images = [Image.fromarray((f * 255.0 + 0.5).astype(np.uint8), "L") for f in srgb]
+    # Estimate a common exposure without stacking hundreds of full-resolution float images.
+    stride = max(1, math.ceil(nx * ny * n / 2_000_000))
+    sample = np.concatenate([view.ravel()[::stride] for view in views])
+    lit = sample[sample > 0]
+    white = float(np.percentile(lit, 99.5)) if lit.size else max(float(view.max()) for view in views)
+    if not math.isfinite(white) or white <= 0:
+        raise ValueError("No lit points in the rendered views. Check the camera and the scene lights.")
+    images = []
+    for view in views:
+        linear = np.clip(view / white, 0.0, 1.0)
+        srgb = np.where(linear <= 0.0031308, 12.92 * linear, 1.055 * linear ** (1 / 2.4) - 0.055)
+        images.append(Image.fromarray((srgb * 255.0 + 0.5).astype(np.uint8)))
     return images, None, height_mm, eyes
 
 
@@ -355,10 +396,8 @@ def run(job):
         say(0.0, "Reading the frames")
         start, end = float(job.get("start_s", 0.0)), job.get("end_s")
         end = None if end in (None, 0, 0.0) else float(end)
-        if kind == "animated":
-            images, note = animated_frames(source, n, start, end)
-        else:
-            images, note = video_frames(source, n, start, end, progress=lambda f: say(0.02 + 0.93 * f, "Reading the frames"))
+        read = animated_frames if kind == "animated" else video_frames
+        images, note = read(source, n, start, end, progress=lambda f: say(0.02 + 0.93 * f, "Reading the frames"))
         meta.update(start_s=start, end_s=end)
     n = len(images)
     out.mkdir(parents=True, exist_ok=True)

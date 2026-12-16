@@ -106,12 +106,14 @@ class MultiViewDialog(QDialog):
         self.start.setRange(0.0, 36000.0)
         self.start.setDecimals(2)
         self.start.setSuffix(" s")
+        self.start.valueChanged.connect(self._update)
         self.end = QDoubleSpinBox()
         self.end.setRange(0.0, 36000.0)
         self.end.setDecimals(2)
         self.end.setSuffix(" s")
         self.end.setSpecialValueText("end")
         self.end.setToolTip("Last moment to take a frame from; 'end' is the end of the clip.")
+        self.end.valueChanged.connect(self._update)
         self.clip_box = QGroupBox("Video or GIF")
         fv = QFormLayout(self.clip_box)
         fv.addRow("From", self.start)
@@ -150,8 +152,13 @@ class MultiViewDialog(QDialog):
         self.scene_box.setEnabled(kind == "3d")
         self.clip_box.setEnabled(kind == "frames")
         ok = kind is not None and Path(self.source.text().strip()).is_file()
+        if kind == "frames" and 0 < self.end.value() <= self.start.value():
+            self.about.setText("Choose a To time later than From, or set To to end.")
+            self.buttons.button(QDialogButtonBox.Ok).setEnabled(False)
+            return
         self.buttons.button(QDialogButtonBox.Ok).setEnabled(ok)
-        text = (f"The two eyes see frames about {frames_apart(n):.0f} apart; moving the head about 11 cm plays them "
+        span = 6.5 * (n - 1) / frames_apart(n)
+        text = (f"The two eyes see frames about {frames_apart(n):.0f} apart; moving the head about {span:.1f} cm plays them "
                 "all. Under white light each eye also sees a few neighbouring frames in other colours, so only "
                 "about 3 to 5 views look truly different; more make the change smoother. ")
         if n > CLEAN_VIEWS:

@@ -6,10 +6,10 @@
 
 - **Stereo pair:** two horizontally separated views of the same scene. Load the left-eye photo first, the right-eye photo second. Keep scale, vertical alignment and exposure consistent.
 - **B&W flip:** two different pictures. Use this for a change of subject rather than for depth.
-- **B&W animation:** 2 to 255 frames in order, all cropped alike. Turning the disc advances the sequence; it does not play like a video.
+- **B&W animation:** 2 to 255 frames. [Make views...](multiview.md) takes a 3D model, GIF or video. Turn to advance.
 
 Right-click an input row to flip, rotate or duplicate that frame or eye view, or move it earlier/later in the
-viewing order. **Ctrl+Z** / **Ctrl+Y** undo and redo input edits. Disc placement stays shared and originals are unchanged.
+viewing order. **Ctrl+Z** / **Ctrl+Y** undo and redo list, effect and shared placement edits.
 
 ## Try it: a star that flips to a moon
 

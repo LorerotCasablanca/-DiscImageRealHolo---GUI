@@ -45,8 +45,19 @@ def test_gif_frames_follow_time_and_stop_at_the_distinct_frames(views_worker, gi
     assert [im.getpixel((0, 0))[0] for im in images] == [0, 60, 180] and note is None
     images, note = views_worker.animated_frames(gif, 10)
     assert len(images) == 4 and "only 4 different frames" in note
+    images, note = views_worker.animated_frames(gif, 4)
+    assert [im.getpixel((0, 0))[0] for im in images] == [0, 60, 120, 180] and note is None
     with pytest.raises(ValueError, match="single frame"):
         views_worker.animated_frames(gif, 5, start_s=0.2, end_s=0.3)
+
+
+def test_video_seeks_stay_inside_the_chosen_frames(views_worker):
+    times = views_worker.video_samples(255, 4000, 25, 0, None)
+    assert len(times) == 100
+    assert all(i * 40 < t < (i + 1) * 40 for i, t in enumerate(times))
+    assert views_worker.video_samples(3, 4000, 25, 1, 3) == [1020, 2020, 3020]
+    with pytest.raises(ValueError, match="single frame"):
+        views_worker.video_samples(3, 4000, 25, 0.5, 0.51)
 
 
 def test_run_writes_numbered_views_once(views_worker, gif, tmp_path):
@@ -61,10 +72,12 @@ def test_run_writes_numbered_views_once(views_worker, gif, tmp_path):
         views_worker.check({"source": str(gif), "views": 256, "output_dir": str(tmp_path / "other")})
 
 
-def test_eye_positions_run_left_to_right_around_the_design_viewer(views_worker):
-    x, apart = views_worker.eye_offsets_mm(16)
-    assert np.all(np.diff(x) > 0) and abs(x[0] + x[-1]) < 0.5
-    assert apart == pytest.approx(4 * 15 / 7)
+@pytest.mark.parametrize("n", [16, 255])
+def test_eye_positions_run_left_to_right_around_the_design_viewer(views_worker, n):
+    x, apart = views_worker.eye_offsets_mm(n)
+    assert len(x) == n and x[0] < 0 and x[-1] == pytest.approx(-x[0])
+    assert np.diff(x) == pytest.approx(np.full(n - 1, 65 / apart))
+    assert apart == pytest.approx(4 * (n - 1) / 7)
 
 
 @pytest.mark.parametrize("placement, near, far", [("front", 3.0, 0.0), ("through", 1.5, -1.5),
@@ -97,7 +110,8 @@ def test_make_views_replaces_the_list_in_one_undo_step(lenticular, tmp_path, mon
         Image.new("L", (30, 30), 200).save(tmp_path / name)
         pair.append(str(tmp_path / name))
     panel.add_files(pair)
-    panel.position = replace(panel.position, x_mm=0.0, y_mm=-43.0)
+    previous = replace(panel.position, x_mm=0.0, y_mm=-43.0)
+    panel.ctx.canvas.set_placement(previous, emit=True)
     source = tmp_path / "ball.ply"
     source.write_text("ply\n", encoding="utf-8")
     monkeypatch.setattr(paths, "default_jobs_dir", lambda: tmp_path / "jobs")
@@ -135,7 +149,25 @@ def test_make_views_replaces_the_list_in_one_undo_step(lenticular, tmp_path, mon
     p = panel.position
     assert (p.x_mm, p.y_mm, p.width_mm, p.height_mm) == (0.0, -43.0, 24.0, 12.0)
     assert panel._history(True) and panel._files() == pair
+    assert panel.effect.currentData() == "stereo" and panel.position == previous
     assert panel._history(False) and panel._files() == frames
+    assert panel.effect.currentData() == "animation" and panel.position == p
+
+
+def test_one_lenticular_resize_gesture_is_one_proportional_edit(lenticular, tmp_path):
+    panel = lenticular
+    frame = tmp_path / "wide.png"
+    Image.new("L", (24, 12), 200).save(frame)
+    panel.add_files([str(frame)])
+    start = panel.position
+    canvas = panel.ctx.canvas
+    canvas.gesture_started.emit()
+    for width in (22, 24, 26):
+        canvas.set_placement(replace(start, width_mm=width), emit=True)
+    canvas.gesture_finished.emit()
+    assert panel.position.height_mm == 13
+    assert panel.history(True) and panel.position == start and panel._files() == [str(frame)]
+    assert panel.history(False) and panel.position.width_mm == 26
 
 
 def test_the_dialog_asks_what_the_source_needs(gif):
@@ -146,6 +178,8 @@ def test_the_dialog_asks_what_the_source_needs(gif):
     assert ok.isEnabled() and dialog.clip_box.isEnabled() and not dialog.scene_box.isEnabled()
     dialog.start.setValue(0.25)
     assert dialog.job() == {"source": str(gif.resolve()), "views": 32, "start_s": 0.25, "end_s": None}
+    dialog.end.setValue(0.1)
+    assert not ok.isEnabled()
     dialog.deleteLater()
     scene = gif.with_name("editor-scene.xml")
     scene.write_text("<scene/>", encoding="utf-8")
