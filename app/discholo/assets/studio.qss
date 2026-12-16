@@ -104,3 +104,33 @@ QCheckBox::indicator { border-radius: 3px; }
 QRadioButton::indicator { border-radius: 7px; }
 QCheckBox::indicator:checked, QRadioButton::indicator:checked { background: #a77bf3; border-color: #e2d4ff; }
 QCheckBox::indicator:disabled, QRadioButton::indicator:disabled { border-color: #4a3f5e; background: #1a1622; }
+QFrame#stepBar { background: #1d1729; border: 1px solid #342b45; border-radius: 8px; }
+QPushButton#step {
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 12px;
+    padding: 3px 10px;
+    color: #8f86a0;
+}
+QPushButton#step:hover { border-color: #7a6c94; }
+QPushButton#step[state="done"] { color: #85e0b0; }
+QPushButton#step[state="optional"] { color: #bcb3cc; font-style: italic; }
+QPushButton#step[state="current"] { background: #3a2a5c; border-color: #a77bf3; color: #f1eef7; font-weight: bold; }
+QLabel#stepArrow { color: #5a4f6e; }
+QLabel#stepHint { color: #e2d4ff; }
+QLabel#stepHeading { color: #c4a5ff; font-weight: bold; padding: 4px 2px 0; }
+QPushButton#disclosure, QPushButton#disclosure:checked {
+    text-align: left;
+    background: transparent;
+    border: 0;
+    padding: 2px 0;
+    color: #c4a5ff;
+    font-weight: normal;
+}
+QPushButton#disclosure:hover { color: #e2d4ff; }
+QGroupBox[attention="true"], QPushButton[attention="true"] { border: 2px solid #f0bf65; }
+QToolBar#mainTools { background: #16121e; border: 0; border-bottom: 1px solid #342b45; spacing: 3px; padding: 3px 8px; }
+QToolBar#mainTools QToolButton { padding: 4px 10px; border: 1px solid transparent; border-radius: 5px; color: #e2d4ff; }
+QToolBar#mainTools QToolButton:hover { background: #30273f; border-color: #4a3f5e; }
+QToolBar#mainTools QToolButton:disabled { color: #6f6780; }
+QToolBar#mainTools::separator { background: #342b45; width: 1px; margin: 4px 6px; }

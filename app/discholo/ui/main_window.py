@@ -1,8 +1,10 @@
 """The main window: the Computation and Burning/Printing workspaces, calibrations, and the drive status."""
+from pathlib import Path
+
 from PySide6.QtCore import QEvent, Qt, QTimer, QUrl
 from PySide6.QtGui import QAction, QDesktopServices, QKeySequence
 from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QHBoxLayout, QLabel, QMainWindow, QMessageBox,
-                               QPushButton, QTabWidget, QWidget)
+                               QPushButton, QTabWidget, QToolBar, QWidget)
 
 from .. import APP_NAME, APP_VERSION, hardware, paths
 from .assistant_docks import ChatDock, ImageDock
@@ -54,7 +56,7 @@ class MainWindow(QMainWindow):
         self.hw.busy_changed.connect(self._drive_status)
 
         m = self.menuBar().addMenu("&File")
-        a = QAction("Open job for burning...", self)
+        a = self.open_job_action = QAction("Open job for burning...", self)
         a.triggered.connect(lambda: (self.tabs.setCurrentWidget(self.burn), self.burn.choose_job()))
         m.addAction(a)
         a = QAction("Open jobs folder", self)
@@ -77,11 +79,12 @@ class MainWindow(QMainWindow):
         self.redo_action.triggered.connect(lambda: self._history(False))
         m.addAction(self.redo_action)
         m = self.menuBar().addMenu("&Drive")
-        a = QAction("Refresh drives", self)
+        a = self.refresh_action = QAction("Refresh drives", self)
         a.setShortcut("F5")
         a.triggered.connect(self.hw.refresh)
         m.addAction(a)
-        m = self.menuBar().addMenu("&View")
+        m = self.view_menu = self.menuBar().addMenu("&View")
+        self.zoom_actions = []
         for title, keys, how in (("Zoom in on the disc", ["Ctrl++", "Ctrl+="], "zoom_in"),
                                  ("Zoom out", ["Ctrl+-"], "zoom_out"),
                                  ("Whole disc", ["Ctrl+0"], "fit_disc")):
@@ -89,13 +92,15 @@ class MainWindow(QMainWindow):
             a.setShortcuts([QKeySequence(k) for k in keys])
             a.triggered.connect(lambda _=False, h=how: self._zoom(h))
             m.addAction(a)
+            self.zoom_actions.append(a)
         m.addSeparator()
+        self.toolbar_separator = m.addSeparator()
         for dock, keys in ((self.chat_dock, "Ctrl+Shift+H"), (self.image_dock, "Ctrl+Shift+I")):
             a = dock.toggleViewAction()
             a.setShortcut(keys)
             m.addAction(a)
         m = self.menuBar().addMenu("&Help")
-        a = QAction("Keyboard and mouse shortcuts", self)
+        a = self.shortcuts_action = QAction("Keyboard and mouse shortcuts", self)
         a.setShortcut("F1")
         a.triggered.connect(self.show_shortcuts)
         m.addAction(a)
@@ -108,6 +113,8 @@ class MainWindow(QMainWindow):
         a = QAction("About", self)
         a.triggered.connect(self._about)
         m.addAction(a)
+        self._build_toolbar()
+        self.compute.burn_requested.connect(self._go_burn)
         QApplication.instance().installEventFilter(self)
         self.resize(1400, 900)
         if probe_on_start:
@@ -123,6 +130,42 @@ class MainWindow(QMainWindow):
             event.ignore()
             return True
         return super().eventFilter(obj, event)
+
+    def _build_toolbar(self):
+        """The commands used most, one click away; each is also in a menu, with its shortcut."""
+        bar = self.toolbar = QToolBar("Toolbar", self)
+        bar.setObjectName("mainTools")
+        bar.setMovable(False)
+        bar.setToolButtonStyle(Qt.ToolButtonTextOnly)
+        groups = [[(self.undo_action, "\u21b6 Undo", "Ctrl+Z"), (self.redo_action, "\u21b7 Redo", "Ctrl+Y")],
+                  [(self.zoom_actions[0], "+ Zoom", "Ctrl++"), (self.zoom_actions[1], "\u2212 Zoom", "Ctrl+-"),
+                   (self.zoom_actions[2], "\u25ef Whole disc", "Ctrl+0")],
+                  [(self.open_job_action, "Open job...", ""), (self.refresh_action, "\u27f3 Drives", "F5")],
+                  [(self.shortcuts_action, "? Shortcuts", "F1")]]
+        for i, group in enumerate(groups):
+            if i:
+                bar.addSeparator()
+            for action, label, keys in group:
+                action.setIconText(label)
+                action.setToolTip(action.text().rstrip(".") + (f" ({keys})" if keys else ""))
+                bar.addAction(action)
+        self.addToolBar(Qt.TopToolBarArea, bar)
+        self.view_menu.insertAction(self.toolbar_separator, bar.toggleViewAction())
+        self.tabs.currentChanged.connect(self._tab_changed)
+        self._tab_changed()
+
+    def _tab_changed(self, *_):
+        """Undo, redo and zoom act on Computation only."""
+        on = self.tabs.currentWidget() is self.compute
+        for action in [self.undo_action, self.redo_action] + self.zoom_actions:
+            action.setEnabled(on)
+
+    def _go_burn(self, sidecar):
+        """The Burn step of Computation: show Burning/Printing with the job computed last."""
+        self.tabs.setCurrentWidget(self.burn)
+        if sidecar and not self.burn.busy() and (self.burn.job is None
+                                                 or Path(self.burn.job.sidecar) != Path(sidecar)):
+            self.burn.open_job(sidecar)
 
     def _zoom(self, how):
         """View > Zoom in / Zoom out / Whole disc: the disc preview of Computation."""

@@ -1,7 +1,7 @@
 # User guide
 
 For an offline walkthrough, click **Tutorial: Hologram / Classic / Lenticular / Color** below the mode
-buttons, immediately above **Disc and calibration**. The same guides are available here:
+buttons, in **2 · Output mode**. The same guides are available here:
 [Hologram](tutorials/hologram.md), [Classic](tutorials/classic.md), [Lenticular](tutorials/lenticular.md)
 and [Color](tutorials/color.md).
 
@@ -131,8 +131,10 @@ table and logs are stored under `%LOCALAPPDATA%\DiscImageRealHolo`; jobs go in t
 Moving the ZIP does not move preferences or jobs.
 
 In the Studio layout, the top tabs switch between **Computation**, **Burning/Printing** and **Calibrations**.
-In Computation, scroll the settings on the left; drag the divider to give the disc preview more room.
-The **Output** bar stays below both columns: set the folder and job name, then choose **Preview result**
+A step bar at the top ticks what is done and says what to do next; click a step to see where. F1 lists the
+shortcuts. In Computation, scroll the settings on the left; drag the divider to give the disc preview more
+room. The **4–5 · Check and compute** bar stays below both columns: set the folder and job name, then choose
+**Preview result**
 (**Preview target** for holograms) or **Compute**. Progress and **Cancel** appear there during a task;
 **Finish now** is available for computations that support it. Computing does not write to the drive.
 

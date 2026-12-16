@@ -2,7 +2,7 @@
 import json
 import tempfile
 import time
-from dataclasses import replace
+from dataclasses import astuple, replace
 from pathlib import Path
 
 from PySide6.QtCore import QItemSelectionModel, QSize, Qt, Signal
@@ -152,6 +152,8 @@ class PicturePanel(ModePanel):
             form.addRow("Preview turn (deg)", self.turn)
             form.addRow("Preview tilt (deg)", self.tilt)
             controls = (self.cell, self.turn, self.tilt)
+        self._controls = controls
+        self._previewed = None          # state_key() of the last preview that succeeded
         for widget in controls:
             widget.valueChanged.connect(self._invalidate)
         self.preview_btn = QPushButton("Preview result")
@@ -620,13 +622,29 @@ class PicturePanel(ModePanel):
     def command(self, out_dir, name):
         return self._command(out_dir, name, False)
 
+    def state_key(self):
+        c = self.ctx.picker.calibration()
+        rows = [(file, pix.cacheKey() if pix is not None else 0, astuple(p) if p is not None else None)
+                for file, pix, p in self._entries()]
+        return (self.effect.currentData(), tuple(w.value() for w in self._controls),
+                self.linear.isChecked() if self.key == "classic" else None, astuple(self.position), tuple(rows),
+                c.id if c else None, self.ctx.picker.media())
+
+    def checked(self):
+        return self._previewed is not None and self._previewed == self.state_key()
+
     def preview(self):
         if self.ctx.tab.busy() or self.problems() or not self.ctx.picker.geometry():
             return
+        key = self.state_key()
+
+        def shown(result):
+            self._previewed = key
+            return self.finished(result)
         try:
             temp = tempfile.TemporaryDirectory(prefix="discholo-picture-")
             cmd = self._command(Path(temp.name), self.key, True)
-            task = self.ctx.run_worker(*cmd, on_result=self.finished, title="Picture preview")
+            task = self.ctx.run_worker(*cmd, on_result=shown, title="Picture preview")
             task.finished.connect(lambda *_: temp.cleanup())
         except (ValueError, OSError) as exc:
             QMessageBox.warning(self, "Preview failed", str(exc))

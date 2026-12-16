@@ -26,6 +26,7 @@ from ... import paths
 from ..compute_tab import ModePanel
 from ..disc_canvas import Placement
 from ..history import History
+from ..steps import collapsible
 from ..widgets import ImageView
 
 SCRIPT = ("scripts", "holo_job.py")
@@ -546,9 +547,11 @@ class HologramPanel(ModePanel):
         v.addWidget(self.disc_note)
         lay.addWidget(self.disc_box)
 
-        # ---- optimisation
+        # ---- optimisation (folded: the defaults suit most holograms)
         box = QGroupBox("Optimisation")
-        f = QFormLayout(box)
+        inner = QWidget()
+        f = QFormLayout(inner)
+        f.setContentsMargins(0, 0, 0, 0)
         self.passes = ispin(1, 1000, 1000, "")
         self.tol = dspin(0.0, 0.2, 0.005, "", 0.001, 4,
                          "Stop once the figure of merit has improved by less than this share for the given number "
@@ -564,6 +567,8 @@ class HologramPanel(ModePanel):
         f.addRow("Early stop below", self.tol)
         f.addRow("Patience", self.patience)
         f.addRow("Random seed", self.seed)
+        self.optim_section = collapsible("Settings", inner, self._optim_summary)
+        QVBoxLayout(box).addWidget(self.optim_section)
         lay.addWidget(box)
 
         # ---- actions
@@ -610,6 +615,7 @@ class HologramPanel(ModePanel):
         self.scene_file.edit.textChanged.connect(self._edited)
         for wdg in (self.passes, self.tol, self.patience, self.seed, self.layers):
             wdg.valueChanged.connect(lambda *_: self.changed.emit())
+            wdg.valueChanged.connect(lambda *_: self.optim_section.refresh())
         self.position.currentIndexChanged.connect(self._position_chosen)
         self.position_deg.valueChanged.connect(self._position_typed)
         self.add_btn.clicked.connect(self._add_hologram)
@@ -698,6 +704,7 @@ class HologramPanel(ModePanel):
             return
         self.method_note.setText(METHOD[m][3])
         self.optim_form.setRowVisible(self.layers, m == "mpgs")
+        self.optim_section.refresh()
         if m in GS_METHODS:
             self.passes.setValue(1000)
             self.passes.setToolTip("Gerchberg-Saxton passes after the first (random superposition) pass. Each takes "
@@ -857,6 +864,23 @@ class HologramPanel(ModePanel):
 
     def preview_current(self):
         return self.preview_info is not None and self.preview_key == self.settings_key()
+
+    def state_key(self):
+        return self._undo_key(self._undo_capture())
+
+    def checked(self):
+        """With a disc list, Compute makes the list: its whole-disc preview is the check."""
+        return self.disc_preview is not None if self.holograms else self.preview_current()
+
+    def check_button(self):
+        return self.disc_preview_btn if self.holograms else self.preview_btn
+
+    def _optim_summary(self):
+        text = (f"At most {self.passes.value()} passes, early stop below {self.tol.value():g} for "
+                f"{self.patience.value()} passes in a row, seed {self.seed.value()}")
+        if self.method_key() == "mpgs":
+            text += f", {self.layers.value()} depth layers"
+        return text + "."
 
     def _show_angle(self):
         info = self.preview_info if self.preview_current() else None

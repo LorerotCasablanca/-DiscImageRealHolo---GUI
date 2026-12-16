@@ -14,6 +14,7 @@ from .. import hardware, paths
 from ..eta import Eta
 from ..tasks import WorkerTask
 from .disc_canvas import DiscCanvas, PlacementEditor
+from .steps import StepBar, draw_attention, step_states
 from .widgets import ImageView, LogView, StatusDot, show_tutorial
 
 
@@ -22,7 +23,7 @@ class CalibrationPicker(QGroupBox):
     changed = Signal()
 
     def __init__(self, hw, store, parent=None):
-        super().__init__("Disc and calibration", parent)
+        super().__init__("1 \u00b7 Disc and calibration", parent)
         self.hw, self.store = hw, store
         self.allowed_media = ("dvd-r",)
         self.auto = QRadioButton("From the disc in the drive")
@@ -193,6 +194,18 @@ class ModePanel(QWidget):
     def warnings(self):
         return []
 
+    def state_key(self):
+        """Everything the computed job depends on, comparable with ==, or None when the panel cannot tell."""
+        return None
+
+    def checked(self):
+        """True when the last preview shows what Compute would make now."""
+        return False
+
+    def check_button(self):
+        """The button that previews the result (the Check step)."""
+        return getattr(self, "preview_btn", None)
+
     def prepare_compute(self):
         """Return False if the panel must first check the job in a side task."""
         return True
@@ -254,6 +267,16 @@ class ModeStack(QWidget):
 class ComputeTab(QWidget):
     job_ready = Signal(str)
     work_started = Signal()     # a computation, preview or simulation is about to use the GPU
+    burn_requested = Signal(str)  # the step bar's Burn step: the sidecar of the job computed last ("" when none)
+
+    STEP_TITLES = ("Disc", "Mode", "Content", "Check", "Compute", "Burn")
+    STEP_TIPS = ("Which disc the job is for: the disc in the drive, or a calibration chosen by hand.",
+                 "What to make: a hologram, a picture, a lenticular or a colour image.",
+                 "The pictures, holograms or 3D models and their place on the disc.",
+                 "A quick preview of the result before the long computation (optional).",
+                 "Compute the disc image (.iso) and its description (.iso.json).",
+                 "Write the computed image in Burning/Printing.")
+    NO_CALIBRATION = "Choose the disc calibration."
 
     def __init__(self, hw, store, parent=None):
         super().__init__(parent)
@@ -333,7 +356,8 @@ class ComputeTab(QWidget):
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._tick)
 
-        mode_box = QGroupBox("Output mode")
+        mode_box = QGroupBox("2 \u00b7 Output mode")
+        self.mode_box = mode_box
         ml = QVBoxLayout(mode_box)
         ml.addLayout(self.mode_buttons)
         self.mode_tip = QLabel()
@@ -343,10 +367,12 @@ class ComputeTab(QWidget):
         self.tutorial_btn = QPushButton("Tutorial")
         self.tutorial_btn.clicked.connect(self._tutorial)
         ml.addWidget(self.tutorial_btn, 0, Qt.AlignLeft)
+        self.content_title = QLabel()
+        self.content_title.setObjectName("stepHeading")
         place_box = QGroupBox("Placement on the disc")
         QVBoxLayout(place_box).addWidget(self.placement)
         self.place_box = place_box
-        out_box = QGroupBox("Output")
+        out_box = QGroupBox("4\u20135 \u00b7 Check and compute")
         out_box.setObjectName("outputBar")
         of = QVBoxLayout(out_box)
         row = QHBoxLayout()
@@ -367,17 +393,19 @@ class ComputeTab(QWidget):
         of.addWidget(self.problems)
         of.addWidget(self.progress)
         of.addWidget(self.stage)
+        self.out_box = out_box
 
         left = QWidget()
         ll = self.left_layout = QVBoxLayout(left)
         ll.setContentsMargins(0, 0, 4, 0)
         ll.setSpacing(8)
-        ll.addWidget(mode_box)
         ll.addWidget(self.picker)
+        ll.addWidget(mode_box)
+        ll.addWidget(self.content_title)
         ll.addWidget(self.stack)
         ll.addWidget(place_box)
         ll.addStretch(1)
-        scroll = QScrollArea()
+        scroll = self.settings_scroll = QScrollArea()
         scroll.setWidget(left)
         scroll.setFrameShape(QFrame.NoFrame)
         scroll.setWidgetResizable(True)
@@ -388,9 +416,13 @@ class ComputeTab(QWidget):
         split.addWidget(right)
         split.setStretchFactor(0, 2)
         split.setStretchFactor(1, 3)
+        self.steps = StepBar(self.STEP_TITLES, self.STEP_TIPS)
+        self.steps.step_clicked.connect(self.go_to_step)
         lay = QVBoxLayout(self)
+        lay.addWidget(self.steps)
         lay.addWidget(split, 1)
         lay.addWidget(out_box)
+        self.computed = None            # (panel, what the job was computed from, sidecar) of the last computation
 
         self.ctx = ComputeContext(self)
         self.picker.changed.connect(self._geometry_changed)
@@ -451,6 +483,7 @@ class ComputeTab(QWidget):
         self.left_layout.setStretch(self.left_layout.count() - 1, 0 if fill else 1)
         self.preview_actions.setCurrentWidget(p.preview_btn)
         self.mode_tip.setText(p.tip)
+        self.content_title.setText(f"3 \u00b7 {p.title}: what goes on the disc")
         self.tutorial_btn.setText(f"Tutorial: {p.title}")
         self.picker.set_allowed_media(p.media)
         self.canvas.clear_overlays()
@@ -517,7 +550,7 @@ class ComputeTab(QWidget):
         if p is None:
             return ["No output mode is available."]
         if self.picker.geometry() is None:
-            out.append("Choose the disc calibration.")
+            out.append(self.NO_CALIBRATION)
         if not self.name.text().strip():
             out.append("Give the job a name.")
         elif (not re.fullmatch(r"[\w .()+-]+", self.name.text().strip()) or self.name.text().strip().endswith(".")
@@ -582,6 +615,83 @@ class ComputeTab(QWidget):
         self.canvas.setInteractive(not busy)
         for b in self.mode_group.buttons():
             b.setEnabled(not busy)
+        self._refresh_steps()
+
+    # ---- the step bar --------------------------------------------------------------------------------------
+    def _job_key(self, p):
+        c = self.picker.calibration()
+        return (p.key, p.state_key(), c.id if c else None, self.picker.media(), tuple(self.picker.media_ids()),
+                str(self.job_dir()))
+
+    def computed_current(self):
+        """The sidecar of the last computation when it was made from the settings as they are now, else None."""
+        if self.computed is None:
+            return None
+        panel, key, sidecar = self.computed
+        p = self.panel()
+        if p is not panel or not sidecar or not Path(sidecar).is_file():
+            return None
+        return sidecar if self._job_key(p) == key else None
+
+    def flow(self):
+        """(done flags of the six steps, the sentence that says what to do next)."""
+        p, g, busy = self.panel(), self.picker.geometry(), self.busy()
+        content = [x for x in self._probs if x != self.NO_CALIBRATION]
+        checked = bool(p is not None and g is not None and not content and p.checked())
+        computed = self.computed_current() if p is not None else None
+        done = [g is not None, p is not None, g is not None and p is not None and not content, checked,
+                computed is not None, False]
+        button = p.check_button() if p is not None else None
+        check = button.text() if button is not None else "Preview"
+        if self.task is not None and busy:
+            hint = "Computing: wait for it to finish (Finish now stops after the current pass, Cancel keeps nothing)."
+        elif busy:
+            hint = "A preview or a simulation is running. Cancel stops it."
+        elif p is None:
+            hint = "No output mode is available."
+        elif g is None:
+            hint = ("Next: choose the disc. Insert a blank disc and press F5 (Drive > Refresh drives), or click "
+                    "Choose under 1 \u00b7 Disc and calibration and pick a calibration.")
+        elif content:
+            hint = "Next: " + content[0].strip().split("\n")[0]
+        elif computed:
+            hint = ("Done: the disc image is ready. Next: click 6 Burn (or the Burning/Printing tab) to write it. "
+                    "Changing anything here means computing again.")
+        elif checked:
+            hint = "Preview is up to date. Next: press Compute."
+        else:
+            hint = (f"Next: press Compute. Optional first: {check} shows the result in seconds to minutes, before the "
+                    "long computation.")
+        return done, hint
+
+    def _refresh_steps(self):
+        if not hasattr(self, "steps"):
+            return
+        done, hint = self.flow()
+        self.steps.set_states(step_states(done, optional={3}), hint)
+
+    def go_to_step(self, index):
+        """Show where a step is done: scroll to it and outline it for a moment. Never starts any work."""
+        p = self.panel()
+        if index in (0, 1):
+            target = (self.picker, self.mode_box)[index]
+            self.settings_scroll.ensureWidgetVisible(target, 0, 40)
+            draw_attention(target)
+        elif index == 2:
+            self.settings_scroll.verticalScrollBar().setValue(self.content_title.y() - 4)
+            draw_attention(self.stack)
+        elif index == 3:
+            button = p.check_button() if p is not None else None
+            if button is not None:
+                if not button.isVisible():
+                    self.settings_scroll.ensureWidgetVisible(button)
+                button.setFocus()
+            draw_attention(button)
+        elif index == 4:
+            self.compute_btn.setFocus()
+            draw_attention(self.compute_btn)
+        elif index == 5:
+            self.burn_requested.emit(self.computed_current() or "")
 
     def _browse(self):
         d = QFileDialog.getExistingDirectory(self, "Output folder", self.out_dir.text())
@@ -731,6 +841,8 @@ class ComputeTab(QWidget):
         if status == "done":
             self.progress.setValue(1000)
             sidecar = panel.finished(task.result_data or {})
+            if sidecar:
+                self.computed = (panel, self._job_key(panel), str(sidecar))
             el = int(time.monotonic() - self.started)
             self.stage.setText(f"Finished in {el // 60}:{el % 60:02d}." + (f" Job: {sidecar}" if sidecar else ""))
             self.log.append("Finished.")
