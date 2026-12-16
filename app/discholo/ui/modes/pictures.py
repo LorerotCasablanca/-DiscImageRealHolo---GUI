@@ -7,13 +7,14 @@ from pathlib import Path
 
 from PySide6.QtCore import QItemSelectionModel, QSize, Qt, Signal
 from PySide6.QtGui import QImageReader, QKeySequence, QPixmap, QShortcut, QTransform
-from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog,
+from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QFileDialog,
                                QFormLayout, QGroupBox, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
                                QMessageBox, QPushButton, QSizePolicy, QVBoxLayout)
 
 from ... import paths
 from ..compute_tab import ModePanel
 from ..disc_canvas import Placement
+from ..multiview_dialog import MultiViewDialog
 from ..photo_tools import fit_ring, flipped, photo_menu, ring_slot
 
 LAYER_PLACEMENT = Qt.UserRole + 1
@@ -105,6 +106,7 @@ class PicturePanel(ModePanel):
         remove.clicked.connect(self._remove)
         bar = QHBoxLayout()
         bar.addWidget(add); bar.addWidget(remove)
+        self.button_bar = bar
         arrange_bar = None
         if self.key == "classic":
             self.arrange_btn = QPushButton("Arrange around ring")
@@ -668,6 +670,72 @@ class LenticularPanel(PicturePanel):
     tip = "Separate monochrome views for the two eyes, a flip, or a sequence revealed by turning the disc."
     effects = [("Stereo pair", "stereo", 2, 2), ("B&W flip", "flip", 2, 2),
                ("B&W animation", "animation", 2, 255)]
+
+    def __init__(self, ctx):
+        super().__init__(ctx)
+        self.views_btn = QPushButton("Make views...")
+        self.views_btn.setToolTip("Make the frames of a multi-view picture from a 3D scene or model (seen in depth, "
+                                  "or coming out of the disc), a video or an animated GIF. They replace the list "
+                                  "and the effect becomes B&W animation.")
+        self.views_btn.clicked.connect(self._make_views)
+        self.button_bar.addWidget(self.views_btn)
+
+    def _make_views(self):
+        if self.ctx.tab.busy():
+            return
+        p = self.position
+        dialog = MultiViewDialog(self, p.width_mm, (p.x_mm, p.y_mm), self._editor_scene())
+        job = dialog.job() if dialog.exec() == QDialog.Accepted else None
+        if job is None:
+            return
+        name = Path(job["source"]).name
+        stem = name[:-len(".scene.json")] if name.lower().endswith(".scene.json") else Path(name).stem
+        root = paths.default_jobs_dir() / "views"
+        out = root / f"{stem}-{job['views']}"
+        k = 2
+        while out.exists():
+            out = root / f"{stem}-{job['views']}-{k}"
+            k += 1
+        try:
+            out.mkdir(parents=True)
+            job["output_dir"] = str(out)
+            request = out / "views.request.json"
+            request.write_text(json.dumps(job, indent=2), encoding="utf-8")
+        except OSError as exc:
+            QMessageBox.warning(self, "Make views", str(exc))
+            return
+        center = (p.x_mm, p.y_mm)
+        script = paths.engine_script("dds", "views_worker.py")
+        self.ctx.run_worker(paths.worker_command(script, ["--job", str(request.resolve())]), str(script.parent),
+                            paths.worker_environment(script), on_result=lambda r: self.views_made(r, center),
+                            title="Making views")
+
+    def _editor_scene(self):
+        """None, or a function that writes the Hologram 3D scene editor's models as a scene and returns its XML."""
+        editor = getattr(self.ctx.tab.panels.get("hologram"), "editor", None)
+        if editor is None or not editor.models:
+            return None
+        return lambda: editor.export(paths.default_jobs_dir() / "views" / "scene", "editor-scene", "patch",
+                                     eye_distance_mm=500.0)
+
+    def views_made(self, result, center):
+        """Replace the list with the made frames as one undo step, as a B&W animation at the place they were made
+        for (a 3D scene also sets the picture's width)."""
+        frames = result.get("frames") or []
+        if not frames:
+            return
+        before = self._capture()
+        self.effect.setCurrentIndex(self.effect.findData("animation"))
+        width = result.get("width_mm") or self.position.width_mm
+        self.position = replace(self.position, x_mm=center[0], y_mm=center[1], width_mm=width,
+                                height_mm=width * float(result.get("aspect") or 1.0))
+        self.images.blockSignals(True)
+        self.images.clear()
+        self.images.blockSignals(False)
+        if not self._add_files(frames):
+            self._load(*before)
+        elif result.get("note"):
+            QMessageBox.information(self, "Make views", result["note"])
 
 
 class ColorPanel(PicturePanel):
