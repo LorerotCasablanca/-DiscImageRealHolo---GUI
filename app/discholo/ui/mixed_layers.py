@@ -48,11 +48,9 @@ class MixedLayers(QGroupBox):
         self.layout_button = QPushButton("Edit photo layout...")
         self.layout_button.clicked.connect(self.edit_layout)
         f.addRow(self.layout_button)
-        for key, slot in (("Ctrl+Z", lambda: self.history(True)), ("Ctrl+Y", lambda: self.history(False)),
-                          ("Ctrl+Shift+Z", lambda: self.history(False)), ("Ctrl+D", self.duplicate)):
-            shortcut = QShortcut(QKeySequence(key), self)
-            shortcut.setContext(Qt.WidgetWithChildrenShortcut)
-            shortcut.activated.connect(slot)
+        shortcut = QShortcut(QKeySequence("Ctrl+D"), self)
+        shortcut.setContext(Qt.WidgetWithChildrenShortcut)
+        shortcut.activated.connect(self.duplicate)
         self.fields = []
         for label, lo, hi in (("Centre X", -60, 60), ("Centre Y", -60, 60), ("Width", 0.1, 120),
                               ("Rotation", -360, 360)):

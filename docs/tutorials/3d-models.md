@@ -17,6 +17,8 @@ Switch back to **Model texture** to restore the original maps, or **Solid colour
 - **Turn:** Ctrl + left-drag, or type **Yaw** (turn left/right), **Pitch** (tip up/down) or **Roll** (tilt sideways).
 - **Resize:** Shift + wheel in the view changes the selected model's **Size**. Size is the longest side of its box before rotation, not its distance from the eye.
 
+Use **Ctrl+Z** to undo and **Ctrl+Y** to redo model and lighting edits, including adding or removing models. A model drag counts as one edit. Opening a saved arrangement starts a new history.
+
 To move **only the camera**, left-drag empty space to orbit, right-drag to pan or use the wheel to zoom. **Viewer** restores the viewing direction; **Fit** brings the scene back into view without resizing the models.
 
 ## 3. Try two depths
@@ -43,7 +45,8 @@ Use **Save arrangement...** to keep model paths, texture choices, placement and 
    **Photo tools...** also arranges all photos around the writing ring. **Edit photo layout...** opens the flat
    disc editor with the same resize handles, rotation guides and snapping as Classic. Ctrl-click to move
    several photos together. Use **Ctrl+Z** / **Ctrl+Y** to undo and redo. Shift-drag constrains motion to one
-   axis; arrow keys nudge the selected photo.
+   axis; arrow keys nudge the selected photo. The photo controls and the 3D view in **Move photos on disc** mode
+   use the separate photo history.
 3. Click **Give hologram priority**. Only the part inside the patch disappears. If the photo extends around all four sides it becomes a frame. Use **Move patch (12 o'clock)** and drag the outline up or down: the photo reappears where the patch used to be. Switch back to **Edit 3D models** to arrange the objects inside the patch.
 4. A dashed outline is an **estimate**. **Preview target** measures the area required by the actual recording frames. Both **3D scene** and **Layout on the disc** show the cut. **Compute** checks the actual area again before writing the combined ISO.
 

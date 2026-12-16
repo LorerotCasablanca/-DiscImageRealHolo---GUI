@@ -2,6 +2,9 @@ import xml.etree.ElementTree as ET
 
 import numpy as np
 from PIL import Image
+from PySide6.QtCore import QPoint, QPointF, QRect, Qt
+from PySide6.QtGui import QVector3D
+from PySide6.QtTest import QTest
 import pytest
 import trimesh
 
@@ -87,3 +90,100 @@ def test_external_image_is_per_model_survives_reload_and_exports_oriented(editor
     errors = editor.load_state(state)
     assert len(errors) == 1 and str(png) in errors[0]
     assert editor.current().texture is None and editor.current().mesh.planar_uv
+
+
+def show_editor(editor):
+    editor.show()
+    editor.activateWindow()
+    assert QTest.qWaitForWindowActive(editor)
+
+
+@pytest.fixture
+def panel_obj(tmp_path):
+    path = tmp_path / "panel.obj"
+    path.write_text("v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n")
+    return path
+
+
+def test_scene_shortcuts_undo_model_and_lighting_edits(editor, panel_obj):
+    assert editor.add_files([panel_obj, panel_obj], interactive=False) == []
+    show_editor(editor)
+    editor.select(0)
+    original = editor.state()
+    editor.x.setFocus()
+    editor.x.selectAll()
+    QTest.keyClicks(editor.x, "12")
+    QTest.keyClick(editor.x, Qt.Key_Z, Qt.ControlModifier)
+    assert editor.state() == original and editor.x.cleanText() != "12"
+    editor.x.selectAll()
+    QTest.keyClicks(editor.x, "12")
+    QTest.keyClick(editor.x, Qt.Key_Return)
+    assert editor.current().x == 12
+    QTest.keyClick(editor.x, Qt.Key_Z, Qt.ControlModifier)
+    assert editor.state() == original and editor.x.value() == 0
+    QTest.keyClick(editor.x, Qt.Key_Y, Qt.ControlModifier)
+    assert editor.current().x == editor.x.value() == 12
+
+    editor.ambient.setFocus()
+    editor.ambient.setValue(0.5)
+    QTest.keyClick(editor.ambient, Qt.Key_Z, Qt.ControlModifier)
+    assert editor.ambient.value() == 0.12
+
+    editor.remove_btn.click()
+    editor.list.setFocus()
+    QTest.keyClick(editor.list, Qt.Key_Y, Qt.ControlModifier)
+    assert editor.list.count() == 1 and editor.ambient.value() == 0.12
+    QTest.keyClick(editor.list, Qt.Key_Z, Qt.ControlModifier)
+    assert editor.list.currentRow() == 0 and editor.current().x == 12
+
+    assert editor.load_state(original) == []
+    QTest.keyClick(editor.list, Qt.Key_Z, Qt.ControlModifier)
+    assert editor.state() == original
+
+
+def test_photo_and_model_shortcuts_keep_separate_history(editor, panel_obj, tmp_path):
+    png = tmp_path / "photo.png"
+    Image.new("RGB", (4, 4), "red").save(png)
+    assert editor.add_files([panel_obj, png], interactive=False) == []
+    show_editor(editor)
+
+    editor.layers.list.setFocus()
+    QTest.keyClick(editor.layers.list, Qt.Key_Z, Qt.ControlModifier)
+    assert not editor.layers.photos and len(editor.models) == 1
+    photo_view = editor.view if editor.view is not None else editor.layers.list
+    photo_view.setFocus()
+    QTest.keyClick(photo_view, Qt.Key_Y, Qt.ControlModifier)
+    assert len(editor.layers.photos) == 1
+
+    editor.list.setFocus()
+    QTest.keyClick(editor.list, Qt.Key_Z, Qt.ControlModifier)
+    assert not editor.models and len(editor.layers.photos) == 1
+    QTest.keyClick(editor.list, Qt.Key_Y, Qt.ControlModifier)
+    assert editor.list.currentRow() == 0 and len(editor.models) == 1
+
+
+def test_model_drag_is_one_undo_step(editor, panel_obj):
+    view = editor.view
+    if view is None:
+        pytest.skip("The 3D viewport is unavailable")
+    assert editor.add_files([panel_obj], interactive=False) == []
+    show_editor(editor)
+    view.setFocus()
+    m = editor.current()
+    viewport = QRect(0, 0, view.width(), view.height())
+    rect = viewport.getRect()
+    p = QVector3D(m.x, m.depth, m.y).project(view.viewMatrix(), view.projectionMatrix(rect, rect), viewport)
+    start = QPoint(round(p.x()), round(view.height() - p.y()))
+    assert editor.pick(*view.ray(QPointF(start))) == 0
+    end = start + QPoint(40, 20)
+    QTest.mousePress(view, Qt.LeftButton, Qt.ControlModifier, start)
+    QTest.mouseMove(view, start + QPoint(20, 10))
+    QTest.mouseMove(view, end)
+    QTest.mouseRelease(view, Qt.LeftButton, Qt.ControlModifier, end)
+    turned = (m.yaw, m.pitch)
+    assert turned == (20, -10)
+
+    QTest.keyClick(view, Qt.Key_Z, Qt.ControlModifier)
+    assert len(editor.models) == 1 and (editor.yaw.value(), editor.pitch.value()) == (0, 0)
+    QTest.keyClick(view, Qt.Key_Y, Qt.ControlModifier)
+    assert (editor.current().yaw, editor.current().pitch) == turned

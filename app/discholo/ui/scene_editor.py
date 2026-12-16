@@ -18,8 +18,8 @@ import re
 from pathlib import Path
 
 import numpy as np
-from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QColor, QKeySequence, QMatrix4x4, QVector3D
+from PySide6.QtCore import QEvent, QSignalBlocker, Qt, Signal
+from PySide6.QtGui import QColor, QKeyEvent, QKeySequence, QMatrix4x4, QShortcut, QVector3D
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QColorDialog, QComboBox, QDoubleSpinBox, QFileDialog,
                                QFormLayout, QGroupBox, QHBoxLayout, QLabel, QListWidget, QMessageBox, QPushButton,
                                QScrollArea, QSplitter, QVBoxLayout, QWidget)
@@ -315,7 +315,7 @@ if gl is not None:
             normal = self.forward()
             self.drag = {"mode": mode, "model": m, "start": (m.x, m.y, m.depth, m.yaw, m.pitch), "normal": normal,
                          "centre": centre, "hit": _plane_hit(o, d, centre, normal),
-                         "px": self.pixelSize(QVector3D(*centre)), "moved": False}
+                         "px": self.pixelSize(QVector3D(*centre)), "moved": False, "before": self.editor._snapshot()}
 
         def mouseMoveEvent(self, ev):
             if self.drag is None:
@@ -364,13 +364,12 @@ if gl is not None:
 
         def mouseReleaseEvent(self, ev):
             layers = self.editor.layers
-            if self.drag is not None:
-                if self.drag["mode"] == "photo":
+            drag, self.drag = self.drag, None
+            if drag is not None:
+                if drag["mode"] == "photo":
                     layers.end_drag()
-                moved = self.drag.get("moved", False)
-                self.drag = None
-                if moved:
-                    self.editor.model_moved(None)
+                if drag.get("moved", False):
+                    self.editor._commit_edit(drag["before"])
             super().mouseReleaseEvent(ev)
             if (ev.button() == Qt.RightButton and self.press is not None and
                     (ev.position() - self.press).manhattanLength() < QApplication.startDragDistance() and
@@ -392,22 +391,17 @@ if gl is not None:
                 ev.accept()
                 return
             if ev.modifiers() & Qt.ShiftModifier and m is not None:
+                before = self.editor._snapshot()
                 delta = ev.angleDelta().y() or ev.angleDelta().x()
                 m.size = float(np.clip(m.size * 1.1 ** (delta / 120.0), 1.0, 500.0))
                 self.editor.model_moved(m)
-                self.editor.model_moved(None)
+                self.editor._commit_edit(before)
                 return
             super().wheelEvent(ev)
 
         def keyPressEvent(self, ev):
             layers = self.editor.layers
             if not layers.isHidden() and layers.tool.currentIndex() == 1:
-                if ev.matches(QKeySequence.Undo):
-                    layers.history(True)
-                    return
-                if ev.matches(QKeySequence.Redo):
-                    layers.history(False)
-                    return
                 if ev.key() == Qt.Key_D and ev.modifiers() == Qt.ControlModifier:
                     layers.duplicate()
                     return
@@ -452,6 +446,7 @@ class SceneEditor(QWidget):
         super().__init__(parent)
         self.models = []
         self.items = []
+        self._undo, self._redo = [], []
         self.revision = 0
         self.engine = "patch"
         self.eye_mm = 400.0
@@ -464,6 +459,12 @@ class SceneEditor(QWidget):
         self._build()
         self._show_props()
         self._note()
+        for field in self.findChildren(QDoubleSpinBox):
+            field.installEventFilter(self)
+        for key, undo in (("Ctrl+Z", True), ("Ctrl+Y", False), ("Ctrl+Shift+Z", False)):
+            shortcut = QShortcut(QKeySequence(key), self)
+            shortcut.setContext(Qt.WidgetWithChildrenShortcut)
+            shortcut.activated.connect(lambda undo=undo: self._history(undo))
 
     # ---- building --------------------------------------------------------------------------------------------
     def _build(self):
@@ -500,7 +501,8 @@ class SceneEditor(QWidget):
             lab.setAlignment(Qt.AlignCenter)
             ll.addWidget(lab, 1)
         hint = QLabel("Left-drag: orbit, or move the model under the mouse. Shift+drag: depth. Ctrl+drag: turn. "
-                      "Shift+wheel: size. Right-drag: pan. Wheel: zoom. Delete: remove. Drop model files here.")
+                      "Shift+wheel: size. Right-drag: pan. Wheel: zoom. Delete: remove. Drop model files here. "
+                      "Ctrl+Z: undo. Ctrl+Y: redo.")
         hint.setWordWrap(True)
         hint.setStyleSheet("color: #bcb3cc")
         ll.addWidget(hint)
@@ -591,8 +593,9 @@ class SceneEditor(QWidget):
                                                   "little in front of the models (the engine's scenes use 2.5).")
         lf.addRow("Ambient", self.ambient)
         lf.addRow("Key light", self.key)
+        self._lighting = self.ambient.value(), self.key.value()
         for w in (self.ambient, self.key):
-            w.valueChanged.connect(self._bump)
+            w.valueChanged.connect(self._light_edited)
         rl.addWidget(light)
 
         row = QHBoxLayout()
@@ -854,10 +857,78 @@ class SceneEditor(QWidget):
                     old.unlink(missing_ok=True)
         return path
 
+    # ---- edit history ------------------------------------------------------------------------------------------
+    def eventFilter(self, obj, event):
+        if (isinstance(obj, QDoubleSpinBox) and isinstance(event, QKeyEvent)
+                and event.type() == QEvent.ShortcutOverride
+                and (event.matches(QKeySequence.Undo) or event.matches(QKeySequence.Redo))):
+            # Qt spin boxes claim undo even when there is no pending text edit.
+            if obj.text() == obj.prefix() + obj.textFromValue(obj.value()) + obj.suffix():
+                event.ignore()
+                return True
+        return super().eventFilter(obj, event)
+
+    def _snapshot(self):
+        # Keep the loaded assets so undo does not read the original files again.
+        return [(m, m.to_json(), m.external_image) for m in self.models], self.list.currentRow(), self._lighting
+
+    def _record(self, before):
+        models, _, lighting = before
+        if (lighting == self._lighting and len(models) == len(self.models)
+                and all(m is current and state == current.to_json() and image is current.external_image
+                        for (m, state, image), current in zip(models, self.models))):
+            return
+        self._undo.append(before)
+        del self._undo[:-100]
+        self._redo.clear()
+
+    def _commit_edit(self, before):
+        self._record(before)
+        self._bump()
+
+    def _history(self, undo):
+        if self.view is not None and self.view.drag is not None:
+            return
+        focus = QApplication.focusWidget()
+        if (not self.layers.isHidden() and focus is not None
+                and (self.layers.isAncestorOf(focus)
+                     or (focus is self.view and self.layers.tool.currentIndex() == 1))):
+            self.layers.history(undo)
+            return
+        source, target = (self._undo, self._redo) if undo else (self._redo, self._undo)
+        if not source:
+            return
+        target.append(self._snapshot())
+        models, row, lighting = source.pop()
+        old_items = dict(zip(self.models, self.items))
+        self.models = [m for m, _, _ in models]
+        if self.view is not None:
+            self.items = [old_items.pop(m, []) for m in self.models]
+            for items in old_items.values():
+                self._remove_items(items)
+        for i, (m, state, image) in enumerate(models):
+            rebuild = m.up != state["up"] or m.texture != state["texture"] or m.external_image is not image
+            m.set_from(state)
+            m.texture, m.external_image = state["texture"], image
+            if self.view is not None:
+                if rebuild or not self.items[i]:
+                    self._rebuild_items(m)
+                else:
+                    self._sync_item(m)
+        with QSignalBlocker(self.list):
+            self.list.clear()
+            self.list.addItems([m.name for m in self.models])
+            self.list.setCurrentRow(row)
+        self._set_lighting(*lighting)
+        self._show_props()
+        self._update_static()
+        self._bump()
+
     # ---- models -------------------------------------------------------------------------------------------------
     def add_files(self, paths, interactive=True, centre=None):
         """Add model files; returns the messages of those that could not be read."""
         errors = []
+        before = self._snapshot()
         QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
             for p in paths:
@@ -883,6 +954,7 @@ class SceneEditor(QWidget):
                 self.layers.tool.setCurrentIndex(0)
         finally:
             QApplication.restoreOverrideCursor()
+        self._record(before)
         if errors and interactive:
             QMessageBox.warning(self, "3D models", "\n".join(errors))
         return errors
@@ -934,6 +1006,11 @@ class SceneEditor(QWidget):
         i = self.list.currentRow()
         if not 0 <= i < len(self.models):
             return
+        before = self._snapshot()
+        self._remove(i)
+        self._record(before)
+
+    def _remove(self, i):
         self.models.pop(i)
         if self.view is not None:
             self._remove_items(self.items.pop(i))
@@ -945,7 +1022,9 @@ class SceneEditor(QWidget):
     def clear(self):
         while self.models:
             self.list.setCurrentRow(0)
-            self.remove_current()
+            self._remove(0)
+        self._undo.clear()
+        self._redo.clear()
 
     def current(self):
         i = self.list.currentRow()
@@ -971,10 +1050,7 @@ class SceneEditor(QWidget):
         return best
 
     def model_moved(self, m):
-        """A drag in the view changed m; None when the drag ends."""
-        if m is None:
-            self._bump()
-            return
+        """Refresh a model whose pose or size changed in the view."""
         self._sync_item(m)
         if m is self.current():
             self._show_props()
@@ -1041,23 +1117,25 @@ class SceneEditor(QWidget):
         m = self.current()
         if m is None:
             return
+        before = self._snapshot()
         m.x, m.y, m.depth = self.x.value(), self.y.value(), self.depth.value()
         m.yaw, m.pitch, m.roll = self.yaw.value(), self.pitch.value(), self.roll.value()
         m.size = self.size.value()
         self._sync_item(m)
         self._show_props()
         self._update_static()
-        self._bump()
+        self._commit_edit(before)
 
     def _up_changed(self, *_):
         m = self.current()
         if m is None:
             return
+        before = self._snapshot()
         m.set_up(self.up.currentData())
         self._rebuild_items(m)
         self._sync_item(m)
         self._show_props()
-        self._bump()
+        self._commit_edit(before)
 
     def _texture_changed(self, index):
         m = self.current()
@@ -1071,13 +1149,14 @@ class SceneEditor(QWidget):
             if not source:
                 self._show_props()
                 return
+        before = self._snapshot()
         try:
             m.set_texture(source)
         except ValueError as e:
             QMessageBox.warning(self, "Model texture", str(e))
         else:
             self._rebuild_items(m)
-            self._bump()
+            self._commit_edit(before)
         self._show_props()
 
     def _pick_colour(self):
@@ -1086,10 +1165,22 @@ class SceneEditor(QWidget):
             return
         c = QColorDialog.getColor(QColor.fromRgbF(*m.colour), self, "Model colour")
         if c.isValid():
+            before = self._snapshot()
             m.colour = (c.redF(), c.greenF(), c.blueF())
             self._sync_item(m)
             self._show_props()
-            self._bump()
+            self._commit_edit(before)
+
+    def _light_edited(self, *_):
+        before = self._snapshot()
+        self._lighting = self.ambient.value(), self.key.value()
+        self._commit_edit(before)
+
+    def _set_lighting(self, ambient, key):
+        with QSignalBlocker(self.ambient), QSignalBlocker(self.key):
+            self.ambient.setValue(ambient)
+            self.key.setValue(key)
+        self._lighting = self.ambient.value(), self.key.value()
 
     def _bump(self, *_):
         self.revision += 1
@@ -1196,8 +1287,10 @@ class SceneEditor(QWidget):
                 m.set_texture(None)
             self._add(m)
         light = state.get("lighting") or {}
-        self.ambient.setValue(float(light.get("ambient", self.ambient.value())))
-        self.key.setValue(float(light.get("key", self.key.value())))
+        previous = self._lighting
+        self._set_lighting(float(light.get("ambient", previous[0])), float(light.get("key", previous[1])))
+        if self._lighting != previous:
+            self._bump()
         self._show_props()
         return errors
 
