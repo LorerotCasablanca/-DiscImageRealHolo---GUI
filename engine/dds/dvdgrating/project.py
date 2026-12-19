@@ -878,7 +878,8 @@ def cover(pictures, notes):
                 note["partner"]["covered"] = {"by": by, "share": round(share, 4)}
 
 
-def preview(project, index, turn=0.0, tilt=0.0, size=240, built=None, lamp="led", white=None, cache=None, spin=0.0):
+def preview(project, index, turn=0.0, tilt=0.0, size=240, built=None, lamp="led", white=None, cache=None, spin=0.0,
+            *, ring=None):
     """What the two eyes see of object `index` at its design pose, the disc turned and tilted by some degrees.
 
     Returns {"left": (size, size, 3) uint8 sRGB, "right": ..., "white": the exposure used}. built: (picture,
@@ -886,8 +887,8 @@ def preview(project, index, turn=0.0, tilt=0.0, size=240, built=None, lamp="led"
     object's own white at its design pose). cache: a dict kept by the caller between calls on the same built
     picture; the viewing tables and the object's own white are remembered in it. spin: the disc first turned that many
     degrees clockwise in its own plane (any angle: the cells written for such a turn, presets.turn90_cells); the
-    pictures are shown upright all the same."""
-    from .viewing import Response, carrier_key, facing_pose, plane_turned, quarter_turned, render_eye, render_grid, xyz_to_srgb8
+    pictures are shown upright all the same. ring: optional (inner, outer) radii in mm; outside pixels are black."""
+    from .viewing import Response, carrier_key, facing_pose, plane_turned, quarter_turned, render_grid, xyz_to_srgb8
     pic, note = built if built is not None else _build_one(project, index)
     cache = {} if cache is None else cache
     layout = DiscLayout(with_partners([pic]))
@@ -915,10 +916,17 @@ def preview(project, index, turn=0.0, tilt=0.0, size=240, built=None, lamp="led"
         step = w / size
         a = np.radians(d["turn_deg"])
         lx = -w / 2 + (np.arange(size) + 0.5) * step
-        ly = h / 2 - (np.arange(int(round(h / step))) + 0.5) * step
+        ly = h / 2 - (np.arange(max(1, int(round(h / step)))) + 0.5) * step
         LX, LY = np.meshgrid(lx, ly)
         GX = pic.center_mm[0] + LX * np.cos(a) - LY * np.sin(a)
         GY = pic.center_mm[1] + LX * np.sin(a) + LY * np.cos(a)
+    else:
+        x0, _, y0, y1 = region
+        ny = max(1, int(round((y1 - y0) / step)))
+        GX, GY = np.meshgrid(x0 + (np.arange(size) + 0.5) * step, y1 - (np.arange(ny) + 0.5) * step)
+    if ring is not None:
+        radii = np.hypot(GX, GY)
+        inside = (ring[0] <= radii) & (radii <= ring[1])
     blur = 0.06 if step < 0.12 else 0.0
 
     spin = float(spin) % 360.0                             # (the disc spun in its own plane, any angle)
@@ -928,17 +936,25 @@ def preview(project, index, turn=0.0, tilt=0.0, size=240, built=None, lamp="led"
             q = plane_turned(q, spin_deg)
         if free:
             q = plane_turned(q, d["turn_deg"])
-            return [render_grid(layout, resp, e, q.lamp, GX, GY, step, blur) for e in (q.eye_left, q.eye_right)]
-        q = quarter_turned(q, k)
-        seen = [render_eye(layout, resp, e, q.lamp, region, step, blur) for e in (q.eye_left, q.eye_right)]
-        return [np.ascontiguousarray(np.rot90(s, -k)) for s in seen] if k % 4 else seen
+        else:
+            q = quarter_turned(q, k)
+        seen = [render_grid(layout, resp, e, q.lamp, GX, GY, step, blur) for e in (q.eye_left, q.eye_right)]
+        if ring is not None:
+            for s in seen:
+                s[~inside] = 0
+        return [np.ascontiguousarray(np.rot90(s, -k)) for s in seen] if not free and k % 4 else seen
 
     nominal = None
-    if ("white", size) not in cache:                       # (the object's own white is that of its design pose)
+    white_key = ("white", size, ring)
+    if white_key not in cache:                             # (the object's own white is that of its design pose)
         design_seen = eyes(pose, 0.0)
         nominal = None if spin else design_seen
-        cache[("white", size)] = float(np.percentile(np.stack(design_seen)[..., 1], 99.7))
-    own = cache[("white", size)]
+        values = np.stack(design_seen)[..., 1]
+        if ring is not None:
+            visible = np.rot90(inside, -k) if not free and k % 4 else inside
+            values = values[:, visible] if visible.any() else np.zeros(1)
+        cache[white_key] = float(np.percentile(values, 99.7))
+    own = cache[white_key]
     white = own if white is None else white
     left, right = eyes(pose.turned(turn_deg=turn, tilt_deg=tilt), spin) if (turn or tilt) else (nominal or eyes(pose, spin))
     return {"left": xyz_to_srgb8(left, white), "right": xyz_to_srgb8(right, white), "white": white, "own_white": own}

@@ -8,7 +8,7 @@ import subprocess
 import sys
 import tempfile
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageChops, ImageDraw
 
 from dvdgrating.geometry import preset_to_meta
 from realholo import multi
@@ -47,8 +47,8 @@ def check_boxes(boxes, preset):
     for i, (x0, x1, y0, y1) in enumerate(boxes):
         near = math.hypot(max(0, x0, -x1), max(0, y0, -y1))
         far = math.hypot(max(abs(x0), abs(x1)), max(abs(y0), abs(y1)))
-        if not (x0 < x1 and y0 < y1 and preset.inner_mm <= near < far <= preset.outer_mm):
-            raise ValueError(f"Picture {i+1}: move its entire recording box inside the writable ring.")
+        if not (x0 < x1 and y0 < y1 and near < preset.outer_mm and far > preset.inner_mm):
+            raise ValueError(f"Picture {i+1}: its recording box does not intersect the writable ring.")
         for j, (a, b, c, d) in enumerate(boxes[:i]):
             if x0 < b and x1 > a and y0 < d and y1 > c:
                 raise ValueError(f"Recording boxes of pictures {j+1} and {i+1} overlap. Move or resize one.")
@@ -105,9 +105,9 @@ class MixedDisc:
     def draw(self, path, previews):
         with Image.open(path) as image:
             image = image.convert("RGB")
-        draw = ImageDraw.Draw(image)
         scale = image.width / LAYOUT_WIDTH_MM
-        for i, (item, box) in enumerate(zip(self.items, self.layer.boxes), 1):
+        layer = Image.new("RGBA", image.size)
+        for item in self.items:
             p = item["placement"]
             x, y = p["x_mm"], p["y_mm"]
             angle = p["rotation_deg"]
@@ -122,8 +122,18 @@ class MixedDisc:
                 pic = pic.rotate(-edits["rotation_deg"], expand=True)
             pic = pic.resize((max(1, round(p["width_mm"] * scale)), max(1, round(p["height_mm"] * scale))))
             pic = pic.rotate(-angle, expand=True)
-            image.paste(pic, (round((image.width - pic.width) / 2 + scale * x),
-                              round((image.height - pic.height) / 2 - scale * y)), pic)
+            layer.alpha_composite(pic, (round((image.width - pic.width) / 2 + scale * x),
+                                        round((image.height - pic.height) / 2 - scale * y)))
+        mask = Image.new("L", image.size)
+        ring = ImageDraw.Draw(mask)
+        for radius, fill in ((self.layer.preset.outer_mm, 255), (self.layer.preset.inner_mm, 0)):
+            r = radius * scale
+            cx, cy = image.width / 2, image.height / 2
+            ring.ellipse((cx-r, cy-r, cx+r, cy+r), fill=fill)
+        image.paste(layer, mask=ImageChops.multiply(mask, layer.getchannel("A")))
+        draw = ImageDraw.Draw(image)
+        for i, (item, box) in enumerate(zip(self.items, self.layer.boxes), 1):
+            x, y = (item["placement"][k] for k in ("x_mm", "y_mm"))
             x0, _, y0, _ = box
             draw.text((image.width / 2 + x0 * scale, image.height / 2 - y0 * scale),
                       f"{i}. {item['effect']} {clock(math.degrees(math.atan2(x, y)))}", fill="white")

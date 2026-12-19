@@ -60,15 +60,18 @@ class Placement:
 
     def outside_ring(self, inner_mm, outer_mm):
         """Whether any corner lies outside the ring, or the inner circle cuts through the rectangle."""
-        if any(math.hypot(x, y) > outer_mm for x, y in self.corners()):
-            return True
+        near, far = self.radial_extent()
+        return near < inner_mm or far > outer_mm
+
+    def radial_extent(self):
+        far = max(math.hypot(x, y) for x, y in self.corners())
         # nearest point of the rectangle to the disc centre
         c, s = math.cos(math.radians(self.rotation_deg)), math.sin(math.radians(self.rotation_deg))
         lx = -self.x_mm * c + self.y_mm * s
         ly = -self.x_mm * s - self.y_mm * c
         nx = max(-self.width_mm / 2, min(self.width_mm / 2, lx))
         ny = max(-self.height_mm / 2, min(self.height_mm / 2, ly))
-        return math.hypot(lx - nx, ly - ny) < inner_mm
+        return math.hypot(lx - nx, ly - ny), far
 
 
 class _Content(QGraphicsPixmapItem):
@@ -862,6 +865,8 @@ class PlacementEditor(QWidget):
         for s, v in ((self.x, p.x_mm), (self.y, p.y_mm), (self.w, p.width_mm), (self.h, p.height_mm),
                      (self.r, p.rotation_deg)):
             s.blockSignals(True)
+            if s is self.w or s is self.h:
+                s.setMaximum(max(120, v))
             s.setValue(v)
             s.blockSignals(False)
         self.changed.emit(p)

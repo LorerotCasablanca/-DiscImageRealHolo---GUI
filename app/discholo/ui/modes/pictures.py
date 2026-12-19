@@ -594,19 +594,13 @@ class PicturePanel(ModePanel):
             return ["DDS writes the full disc; the selected profile limits usable sectors."]
         if g and g.twist_deg_per_mm:
             return ["This picture engine cannot apply radial twist. Choose a compatible calibration."]
-        if self.key == "classic":
-            for i in range(len(files)):
-                pos = self.images.item(i).data(LAYER_PLACEMENT)
-                if pos and max(pos.width_mm, pos.height_mm) > 120.000001:
-                    return [f"Picture {i+1} exceeds 120 mm. Select it and reduce its size."]
-        elif max(self.position.width_mm, self.position.height_mm) > 120:
-            return ["The picture dimensions exceed 120 mm."]
         return []
 
     def _classic_placement(self, outer_mm):
         layers = [self.images.item(i).data(LAYER_PLACEMENT) for i in range(self.images.count())]
-        # only the layer list can mirror a picture
-        if len(layers) > 1 or any(layer.flip_h or layer.flip_v for layer in layers):
+        # Layers support mirroring and crop oversized pictures without the single-picture scale limit.
+        if len(layers) > 1 or any(layer.flip_h or layer.flip_v or max(layer.width_mm, layer.height_mm) > 120
+                                  for layer in layers):
             return {"layers": [layer.to_dict() for layer in layers]}
         p = layers[0] if layers else self.position
         return {"fit": "contain", "offset_x_mm": p.x_mm, "offset_y_mm": p.y_mm,

@@ -147,12 +147,15 @@ worker documents its parameter ranges via `--describe`; DDS also supports `--des
 DDS placement uses `x_mm`, `y_mm`, `width_mm`, `height_mm`, `rotation_deg`; parameters include `cell_mm`,
 `turn_deg` and `tilt_deg` (last two are preview-only). It rejects profiles requiring radial twist or a shortened
 recordable area rather than silently ignoring them. Classic placement uses `fit`, `scale`, offsets and rotation.
-For a Classic collage, `placement.layers` replaces the single-picture transform. It contains one entry per
+In Classic, Lenticular, Color and Mixed, pictures can extend past the writable ring without being resized.
+Only the visible portion within the ring is written. Mixed still checks for conflicting recording areas.
+For Classic, `placement.layers` is used for collages and can also replace the transform for a single picture. It contains one entry per
 `inputs` path, in the same order (last on top). Each entry provides `x_mm`, `y_mm`, `width_mm` and
 `rotation_deg`; height follows the original aspect ratio. An entry may also set the booleans `flip_h` and
 `flip_v` (default false) to mirror the picture about its own axes before it is rotated. The worker composites the first frame of each
-source with transparency in disc coordinates before DVD or CD encoding. The sidecar retains the order
-and placements; burning the ISO does not need the original pictures. Single-picture requests are unchanged.
+source with transparency in disc coordinates before DVD or CD encoding. A layer may extend beyond the disc:
+only the part inside the written annulus is recorded, without changing the placement or scale. The sidecar
+retains the order and placements; burning the ISO does not need the original pictures.
 
 The hologram panel's request for `engine/scripts/holo_job.py --request <file>` carries `engine`, `out`, `name`,
 `preview`, `passes`, `calibration`, the engine's `args`, `app_job`, `placement` and `parameters`. For several

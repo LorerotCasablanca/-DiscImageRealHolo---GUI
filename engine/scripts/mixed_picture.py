@@ -45,7 +45,7 @@ class MixedPicture:
         for path, p in zip(paths, self.layers):
             with Image.open(path) as im:
                 h = p["width_mm"] * im.height / im.width
-            if not math.isclose(h, p["height_mm"], abs_tol=0.002) or h > 120.002:
+            if not math.isclose(h, p["height_mm"], abs_tol=0.002):
                 raise ValueError(f"{path}: image dimensions changed; import it again.")
             if self.box is not None and overlaps(p, self.box) and spec["priority"] is not True:
                 raise ValueError(f"{Path(path).name} overlaps the measured hologram area. Move the photo or enable "

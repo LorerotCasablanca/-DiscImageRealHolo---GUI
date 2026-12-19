@@ -62,7 +62,7 @@ def picture_object(job, folder, name, temporary, cleanup):
     cell = params["cell_mm"]
     if not (0.025 <= cell <= 0.25 and all(math.isfinite(pos[k]) for k in
             ("x_mm", "y_mm", "width_mm", "height_mm", "rotation_deg"))
-            and 0 < pos["width_mm"] <= 120 and 0 < pos["height_mm"] <= 120):
+            and pos["width_mm"] > 0 and pos["height_mm"] > 0):
         raise ValueError("Invalid cell size or picture placement.")
     if "input_transforms" in job:
         if temporary:
@@ -136,7 +136,8 @@ def _run(job, preview, validate, cleanup):
         fraction = (1 if preview else 0.05) * i / len(pictures)
         print(f"@progress {fraction:.3f} Simulating picture {i+1} of {len(pictures)}", flush=True)
         params = item["parameters"]
-        eyes = pj.preview(project, i, turn=params.get("turn_deg", 0), tilt=params.get("tilt_deg", 0), size=320)
+        eyes = pj.preview(project, i, turn=params.get("turn_deg", 0), tilt=params.get("tilt_deg", 0), size=320,
+                          ring=(cal.inner_mm, cal.outer_mm))
         left, right = (Image.fromarray(eyes[key]) for key in ("left", "right"))
         top = 24 if mixed else 0
         pair = Image.new("RGB", (left.width + right.width, top + left.height))

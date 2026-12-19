@@ -67,6 +67,34 @@ def layers(panel):
     return [panel.images.item(i).data(LAYER_PLACEMENT) for i in range(panel.images.count())]
 
 
+@pytest.mark.parametrize("collage", [False, True])
+def test_oversized_portrait_can_be_rendered(editor, tmp_path, collage):
+    panel = editor.panel
+    other = panel._files()[0]
+    portrait = tmp_path / "portrait.png"
+    Image.new("RGB", (40, 60), "red").save(portrait)
+    panel._clear_inputs()
+    panel._add_files([str(portrait), other] if collage else [str(portrait)])
+    panel._select_rows([0], 0)
+    panel._edit_selection(lambda p: replace(p, width_mm=120, height_mm=180))
+
+    assert panel.problems() == []
+    assert panel._classic_placement(58)["layers"][0]["width_mm"] == 120
+
+
+def test_mixed_accepts_picture_crossing_the_ring_edges(editor, monkeypatch):
+    panel = editor.tab.panels["mixed"]
+    geometry = SimpleNamespace(inner_mm=24, outer_mm=58, twist_deg_per_mm=0, usable_sectors=None)
+    monkeypatch.setattr(panel.ctx.picker, "geometry", lambda: geometry)
+    spec = editor.panel.picture_spec()
+    placement = Placement(0, 0, 140, 140 * 2 / 3).to_dict()
+    panel.pictures = [dict(spec, inputs=spec["inputs"][:1], placement=placement)]
+    panel.include.setChecked(False)
+    assert panel.problems() == []
+    placement["x_mm"] = 140
+    assert "no part lies inside" in panel.problems()[0]
+
+
 def test_undo_redo_follow_every_edit(editor):
     panel = editor.panel
     assert panel.images.count() == 3

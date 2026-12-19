@@ -103,7 +103,7 @@ class MixedLayers(QGroupBox):
                     p = Placement(**pose, flip_h=flip_h, flip_v=flip_v)
                 else:
                     p = Placement(x, y, 24 * w/max(w, h), 24 * h/max(w, h))
-                if (not all(math.isfinite(v) for v in vars(p).values()) or not 0 < p.width_mm <= 120
+                if (not all(math.isfinite(v) for v in vars(p).values()) or p.width_mm <= 0 or p.height_mm <= 0
                         or not math.isclose(p.height_mm, p.width_mm * h/w, abs_tol=.002)):
                     raise ValueError("Invalid placement or changed image dimensions.")
             except (OSError, ValueError, KeyError, TypeError) as e:

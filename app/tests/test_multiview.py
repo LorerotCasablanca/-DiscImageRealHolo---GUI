@@ -1,5 +1,7 @@
 """Multi-view pictures: frames from a GIF (views_worker) and the Lenticular panel's Make views button."""
 import json
+import os
+import subprocess
 import sys
 from dataclasses import replace
 from pathlib import Path
@@ -101,6 +103,43 @@ def lenticular():
     next(b for b in tab.mode_group.buttons() if b.property("mode") == "lenticular").click()
     yield tab.panel()
     window.close()
+
+
+@pytest.mark.parametrize(("mode", "effect", "count"), [("lenticular", "flip", 2), ("color", "color", 1)])
+def test_dds_preview_clips_oversized_pictures(lenticular, tmp_path, mode, effect, count):
+    tab = lenticular.ctx.tab
+    next(b for b in tab.mode_group.buttons() if b.property("mode") == mode).click()
+    panel = tab.panel()
+    panel.effect.setCurrentIndex(panel.effect.findData(effect))
+    panel.cell.setValue(0.25)
+    files = []
+    for i in range(count):
+        path = tmp_path / f"frame{i}.png"
+        Image.new("RGB", (140, 20), "white").save(path)
+        files.append(str(path))
+    panel.add_files(files)
+    panel.ctx.canvas.set_placement(replace(panel.position, x_mm=0, y_mm=0, width_mm=140, height_mm=20), emit=True)
+    assert panel.problems() == []
+    assert panel.position.width_mm == 140
+    tab.placement.x.setValue(1)
+    assert panel.position.width_mm == 140
+    tab.placement.x.setValue(0)
+    job = panel.picture_spec()
+    job.update(name="oversized", output_dir=str(tmp_path), media="dvd-r",
+               geometry={"id": "tiny", "inner_mm": 24, "outer_mm": 58, "total_sectors": 512})
+    request = tmp_path / "request.json"
+    request.write_text(json.dumps(job), encoding="utf-8")
+    result = subprocess.run([sys.executable, str(DDS / "dds_worker.py"), "--preview", "--job", str(request)],
+                            capture_output=True, text=True, timeout=60,
+                            env={**os.environ, "DISCHOLO_USER_DIR": str(tmp_path)})
+    assert result.returncode == 0, result.stdout + result.stderr
+    with Image.open(tmp_path / "oversized.previews" / "simulated.png") as image:
+        eyes = np.asarray(image)
+    for eye in np.split(eyes, 2, axis=1):
+        row = eye[len(eye) // 2]
+        assert not row[0].any() and not row[-1].any()  # beyond the edge
+        assert not row[len(row) // 2].any()            # inside the hub
+        assert row[len(row) // 4].any()                # at about 35 mm
 
 
 def test_make_views_replaces_the_list_in_one_undo_step(lenticular, tmp_path, monkeypatch):

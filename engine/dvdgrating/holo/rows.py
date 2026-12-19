@@ -53,7 +53,7 @@ def frame_runs(box, preset, spiral, theta_ref=0.0):
         return P.pieces[:, 1:3].copy()
     x0, x1, y0, y1 = box
     corners = np.hypot([x0, x0, x1, x1], [y0, y1, y0, y1])
-    r_lo = 0.0 if (x0 < 0 < x1 and y0 < 0 < y1) else max(float(corners.min()) - 0.2, preset.inner_mm)
+    r_lo = math.hypot(max(0, x0, -x1), max(0, y0, -y1)) - 0.2
     r_hi = min(float(corners.max()) + 0.2, preset.outer_mm)
     t_mm = preset.channel_bit_nm * 1e-6
     a, b_ = spiral.arc_at_radius(np.array([max(r_lo, preset.inner_mm), r_hi])) / (FRAME_BITS * t_mm)

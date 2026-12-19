@@ -162,8 +162,8 @@ def collage_layers(placement, count):
             v = layer.get(name) if isinstance(layer, dict) else None
             if type(v) not in (int, float) or not math.isfinite(v):
                 raise ValueError(f"Every layer needs a finite {name}.")
-        if not 0 < layer["width_mm"] <= 120:
-            raise ValueError("Layer width must be positive and no larger than the disc.")
+        if layer["width_mm"] <= 0:
+            raise ValueError("Layer width must be positive.")
         for name in ("flip_h", "flip_v"):
             if not isinstance(layer.get(name, False), bool):
                 raise ValueError(f"Layer {name} must be true or false.")

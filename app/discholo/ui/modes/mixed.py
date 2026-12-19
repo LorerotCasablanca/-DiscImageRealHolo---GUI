@@ -292,8 +292,10 @@ class MixedPanel(ModePanel):
             if any(not Path(name).is_file() for name in item["inputs"]):
                 return [f"Picture {i}: a source is missing. Replace or remove the picture."]
             p = Placement(**item["placement"])
-            if g and p.outside_ring(g.inner_mm, g.outer_mm):
-                return [f"Picture {i}: move or resize it inside the writable ring."]
+            if g:
+                near, far = p.radial_extent()
+                if near >= g.outer_mm or far <= g.inner_mm:
+                    return [f"Picture {i}: no part lies inside the writable ring."]
             for j, other in enumerate(boxes, 1):
                 if overlap(p.corners(), other):
                     return [f"Pictures {j} and {i} overlap. Move or resize one."]
