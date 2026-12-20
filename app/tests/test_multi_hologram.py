@@ -284,6 +284,39 @@ def test_undo_redo_restore_settings_rows_and_their_files_from_the_edit_menu(disc
     assert window.statusBar().currentMessage() == "Nothing to redo."
 
 
+def test_auto_patch_tracks_scene_until_measured_without_changing_engine_size(tmp_path):
+    app = QApplication.instance() or QApplication([])
+    window = MainWindow(probe_on_start=False)
+    try:
+        p = hologram_panel(window)
+        p.effect.setCurrentIndex(p.effect.findData("scene"))
+        obj = tmp_path / "panel.obj"
+        obj.write_text("v 0 0 0\nv 2 0 0\nv 0 1 0\nf 1 2 3\n")
+        assert p.editor.add_files([obj], interactive=False) == []
+        layers = p.editor.layers
+        initial = layers.box
+        p.editor.size.setValue(60)
+        x0, x1, y0, y1 = layers.box
+        assert x1 - x0 == 2 * (initial[1] - initial[0])
+        assert y1 - y0 == 2 * (initial[3] - initial[2])
+        args = p.engine_args()
+        assert p.auto_size.isChecked() and float(args[args.index("--outer") + 1]) == 0
+        measured = (-12, 12, 31, 49)
+        p.preview_info = {"reserved_box_mm": measured, "fitted": {"size_mm": 18, "radius_mm": 40}}
+        p.preview_key = p.settings_key()
+        p._draw()
+        assert layers.measured and layers.box == measured
+        p.editor.size.setValue(30)
+        assert not layers.measured and layers.box == initial
+        p.auto_size.setChecked(False)
+        fixed = layers.box
+        p.editor.size.setValue(42)
+        assert layers.box == fixed
+    finally:
+        window.close()
+        app.processEvents()
+
+
 def test_undo_brings_back_a_removed_3d_model_as_it_was():
     app = QApplication.instance() or QApplication([])
     window = MainWindow(probe_on_start=False)

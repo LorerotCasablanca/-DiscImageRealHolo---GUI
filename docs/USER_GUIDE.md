@@ -10,16 +10,15 @@ choose the right view and understand what it can (and cannot) tell you.
 
 ## Put Classic photos and a hologram on one DVD-R
 
-Choose **Hologram > Patch: 3D scene (path tracing)**. In **3D scene**, drop models and photos together.
-Use **Drag tool** to switch between moving photos on the disc, editing the models, and moving the patch
-along the 12 o'clock radius. The photo controls set its centre, width and clockwise rotation in disc coordinates.
-All the models belong to **one** patch. Moving an individual model changes the target, not the physical patch centre.
+Choose **Hologram > Patch: 3D scene (path tracing)**. Drop models and photos in **3D scene**.
+Drag only the item selected in the lists on the right, even through overlaps. Drag a photo corner to
+resize or the blue dot to rotate. Photos appear in colour but Classic records grey tones.
 
-The two geometric views highlight overlaps in red. **Preview target** replaces the estimated outline with a
-measured recording footprint. Move the photos clear, or enable **Give hologram priority** for a live,
-reversible cutout. The checks use each rotated photo rectangle, including transparent borders.
-**Compute** creates one ISO and sidecar, not two jobs to be burned in sequence. Allow space for a full DVD
-image; the mix writes to the calibrated usable sector limit. The pictures use Classic's default grey tones.
+All models share one patch. **Drag tool > Move patch** moves its centre along the 12 o'clock radius.
+With **Largest that fits**, the dashed estimate follows the model boxes; **Preview target** measures
+the recording area. Both views mark overlaps in red, including transparent borders of rotated photos.
+Move photos clear or enable **Give hologram priority** for a reversible cutout.
+**Compute** creates one ISO and sidecar. Allow space for a full DVD up to the calibrated sector limit.
 Whole-disc window holograms, CD media and radial-twist corrections are not supported for mixed jobs.
 See the [photo frame exercise](tutorials/3d-models.md).
 

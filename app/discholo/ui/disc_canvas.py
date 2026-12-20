@@ -119,6 +119,41 @@ class _Content(QGraphicsPixmapItem):
         e.accept()
 
 
+def drag_photo_handle(p, corner, press, pos, modifiers, *, keep_aspect=True, others=(), px_per_mm=1, guide=None):
+    """Classic and 3D use the same disc-plane coordinates (mm, y down) for handle drags."""
+    free = bool(modifiers & Qt.AltModifier)
+    if corner is None:
+        center = QPointF(p.x_mm, -p.y_mm)
+        a, b = press - center, pos - center
+        delta = math.degrees(math.atan2(b.y(), b.x()) - math.atan2(a.y(), a.x()))
+        angle = (p.rotation_deg + delta) % 360
+        if modifiers & Qt.ShiftModifier:
+            angle = round(angle / 15) * 15 % 360
+        elif not free:
+            near = round(angle / 45) * 45
+            if abs(angle - near) <= ANGLE_SNAP_DEG:
+                angle = near % 360
+        return replace(p, rotation_deg=angle)
+    sx, sy = corner
+    c, s = math.cos(math.radians(p.rotation_deg)), math.sin(math.radians(p.rotation_deg))
+    delta = pos - press
+    dx, dy = c * delta.x() + s * delta.y(), -s * delta.x() + c * delta.y()
+    width, height = p.width_mm + sx * dx, p.height_mm + sy * dy
+    if keep_aspect:
+        scale = (width * p.width_mm + height * p.height_mm) / (p.width_mm**2 + p.height_mm**2)
+        lo, hi = 0.5 / min(p.width_mm, p.height_mm), 120 / max(p.width_mm, p.height_mm)
+        scale = max(lo, min(hi, scale))
+        if not free and others:
+            scale = DiscCanvas.snap_resize(p, corner, scale, others, px_per_mm, guide)
+            scale = max(lo, min(hi, scale))
+        width, height = p.width_mm * scale, p.height_mm * scale
+    else:
+        width, height = max(0.5, min(120, width)), max(0.5, min(120, height))
+    lx, ly = sx * (width - p.width_mm) / 2, sy * (height - p.height_mm) / 2
+    return replace(p, x_mm=p.x_mm + c * lx - s * ly, y_mm=p.y_mm - s * lx - c * ly,
+                   width_mm=width, height_mm=height)
+
+
 class _Handle(QGraphicsItem):
     def __init__(self, canvas, corner=None):
         super().__init__(canvas.frame)
@@ -150,39 +185,15 @@ class _Handle(QGraphicsItem):
         event.accept()
 
     def mouseMoveEvent(self, event):
-        p = self.start
-        free = bool(event.modifiers() & Qt.AltModifier)
-        center = QPointF(p.x_mm, -p.y_mm)
+        canvas = self.canvas
+        canvas._clear_guides()
+        others = [q for r, q in canvas._layers.items() if r != canvas._current]
+        p = drag_photo_handle(self.start, self.corner, self.press, event.scenePos(), event.modifiers(),
+                              keep_aspect=canvas.keep_aspect, others=others, px_per_mm=max(1e-6, canvas.transform().m11()),
+                              guide=canvas._guide_line)
         if self.corner is None:
-            a = self.press - center
-            b = event.scenePos() - center
-            delta = math.degrees(math.atan2(b.y(), b.x()) - math.atan2(a.y(), a.x()))
-            angle = (p.rotation_deg + delta) % 360
-            if event.modifiers() & Qt.ShiftModifier:
-                angle = round(angle / 15) * 15 % 360
-            elif not free:
-                near = round(angle / 45) * 45
-                if abs(angle - near) <= ANGLE_SNAP_DEG:
-                    angle = near % 360
-            self.canvas._show_rotation_guides(p, angle)
-            self.canvas.set_placement(replace(p, rotation_deg=angle), emit=True)
-        else:
-            sx, sy = self.corner
-            c, s = math.cos(math.radians(p.rotation_deg)), math.sin(math.radians(p.rotation_deg))
-            delta = event.scenePos() - self.press
-            dx, dy = c * delta.x() + s * delta.y(), -s * delta.x() + c * delta.y()
-            width, height = p.width_mm + sx * dx, p.height_mm + sy * dy
-            if self.canvas.keep_aspect:
-                scale = (width * p.width_mm + height * p.height_mm) / (p.width_mm**2 + p.height_mm**2)
-                lo, hi = 0.5 / min(p.width_mm, p.height_mm), 120 / max(p.width_mm, p.height_mm)
-                scale = max(lo, min(hi, scale))
-                scale = max(lo, min(hi, self.canvas._snap_resize(p, self.corner, scale, free)))
-                width, height = p.width_mm * scale, p.height_mm * scale
-            else:
-                width, height = max(0.5, min(120, width)), max(0.5, min(120, height))
-            lx, ly = sx * (width - p.width_mm) / 2, sy * (height - p.height_mm) / 2
-            self.canvas.set_placement(replace(p, x_mm=p.x_mm + c * lx - s * ly, y_mm=p.y_mm - s * lx - c * ly,
-                                              width_mm=width, height_mm=height), emit=True)
+            canvas._show_rotation_guides(p, p.rotation_deg)
+        canvas.set_placement(p, emit=True)
         event.accept()
 
     def mouseReleaseEvent(self, event):
@@ -580,10 +591,10 @@ class DiscCanvas(QGraphicsView):
         self.scene_.addItem(line)
         self._guides.append(line)
 
-    def _show_rotation_guides(self, p, angle):
+    @staticmethod
+    def rotation_lines(p, angle):
         """Vertical, horizontal and diagonal lines through the picture's centre while it is being turned; the one
         the picture's own axis lies on is highlighted."""
-        self._clear_guides()
         cx, cy = p.x_mm, -p.y_mm
         reach = DISC_R + 2
         for k in range(4):
@@ -592,26 +603,27 @@ class DiscCanvas(QGraphicsView):
             along = cx * dx + cy * dy
             half = math.sqrt(max(0.0, along * along - (cx * cx + cy * cy) + reach * reach))
             near = (angle - 45 * k) % 180 < 0.05 or (angle - 45 * k) % 180 > 179.95
-            self._guide_line(cx + dx * (-along - half), cy + dy * (-along - half),
-                             cx + dx * (-along + half), cy + dy * (-along + half),
-                             "#ffcc66" if near else "#76b9ff" if k % 2 == 0 else "#a48cff",
-                             1.6 if near else 1.0, dashed=not near)
+            yield (cx + dx * (-along - half), cy + dy * (-along - half),
+                   cx + dx * (-along + half), cy + dy * (-along + half),
+                   "#ffcc66" if near else "#76b9ff" if k % 2 == 0 else "#a48cff", 1.6 if near else 1.0, not near)
+
+    def _show_rotation_guides(self, p, angle):
+        self._clear_guides()
+        for line in self.rotation_lines(p, angle):
+            self._guide_line(*line)
         label = QGraphicsSimpleTextItem(f"{angle:.1f}\u00b0")
         label.setBrush(QColor("#ffcc66"))
         label.setFont(QFont("Segoe UI", 10, QFont.Bold))
         label.setFlag(QGraphicsItem.ItemIgnoresTransformations)
-        label.setPos(cx + 3, cy + 3)
+        label.setPos(p.x_mm + 3, -p.y_mm + 3)
         label.setZValue(15)
         self.scene_.addItem(label)
         self._guides.append(label)
 
-    def _snap_resize(self, p, corner, scale, free=False):
+    @staticmethod
+    def snap_resize(p, corner, scale, others, px_per_mm, guide):
         """The size factor, nudged so an edge of the resized picture lines up with an edge of another picture;
         a line is drawn along every edge that lines up."""
-        self._clear_guides()
-        others = [q for r, q in self._layers.items() if r != self._current]
-        if free or not others:
-            return scale
         sx, sy = corner
         c, s = math.cos(math.radians(p.rotation_deg)), math.sin(math.radians(p.rotation_deg))
 
@@ -628,7 +640,6 @@ class DiscCanvas(QGraphicsView):
         bounds = [q.bounds() for q in others]
         targets = [(0, b[0]) for b in bounds] + [(0, b[2]) for b in bounds] + \
                   [(1, b[1]) for b in bounds] + [(1, b[3]) for b in bounds]
-        px_per_mm = max(1e-6, self.transform().m11())
         best = None
         for axis, origin, offset in edges:
             if abs(offset) < 1e-9:
@@ -644,6 +655,8 @@ class DiscCanvas(QGraphicsView):
                     best = (gap, k)
         if best is not None:
             scale = best[1]
+        if guide is None:
+            return scale
         # draw every edge that now meets a neighbour's edge
         box = (ox + scale * min(xs), oy + scale * min(ys), ox + scale * max(xs), oy + scale * max(ys))
         for b in bounds:
@@ -651,12 +664,12 @@ class DiscCanvas(QGraphicsView):
                 for j in (0, 2):
                     if abs(box[i] - b[j]) < 0.02:       # a vertical line at this x, from the lower to the higher box
                         lo, hi = min(box[1], b[1]), max(box[3], b[3])
-                        self._guide_line(box[i], -lo, box[i], -hi, "#ff5ccf", 1.5)
+                        guide(box[i], -lo, box[i], -hi, "#ff5ccf", 1.5)
             for i in (1, 3):
                 for j in (1, 3):
                     if abs(box[i] - b[j]) < 0.02:
                         lo, hi = min(box[0], b[0]), max(box[2], b[2])
-                        self._guide_line(lo, -box[i], hi, -box[i], "#ff5ccf", 1.5)
+                        guide(lo, -box[i], hi, -box[i], "#ff5ccf", 1.5)
         return scale
 
     def add_overlay_path(self, points_mm, color="#66c2ff", width=0.3, closed=False, dashed=False, fill=None):

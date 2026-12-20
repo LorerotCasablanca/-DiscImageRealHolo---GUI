@@ -3,11 +3,12 @@ from pathlib import Path
 from dataclasses import replace
 import math
 
-from PIL import Image, ImageOps
+from PIL import Image
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QImage, QKeySequence, QPainter, QPainterPath, QPen, QPixmap, QShortcut, QTransform
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog,
-                               QFormLayout, QGroupBox, QHBoxLayout, QLabel, QMessageBox, QPushButton, QVBoxLayout)
+                               QFormLayout, QGroupBox, QHBoxLayout, QLabel, QListWidget, QMessageBox, QPushButton,
+                               QVBoxLayout, QWidget)
 
 from ..mixed_geometry import overlaps
 from .disc_canvas import DiscCanvas, Placement
@@ -32,25 +33,30 @@ class MixedLayers(QGroupBox):
         self.tool = QComboBox()
         self.tool.addItems(["Edit 3D models", "Move photos on disc", "Move patch (12 o'clock)"])
         f.addRow("Drag tool", self.tool)
-        self.list = QComboBox()
-        f.addRow("Photo", self.list)
-        row = QHBoxLayout()
+        self.column = QWidget(self)
+        column = QVBoxLayout(self.column)
+        column.setContentsMargins(0, 0, 0, 0)
         add = QPushButton("Add photos...")
         add.clicked.connect(self.browse)
-        self.remove = QPushButton("Remove photo")
+        self.remove = QPushButton("Remove")
         self.remove.clicked.connect(self.remove_photo)
-        row.addWidget(add)
-        row.addWidget(self.remove)
+        column.addWidget(add)
+        self.list = QListWidget()
+        self.list.setMaximumHeight(110)
+        column.addWidget(self.list)
+        column.addWidget(self.remove)
         self.tools = QPushButton("Photo tools...")
         self.tools.clicked.connect(lambda: self.photo_menu(self.tools.mapToGlobal(self.tools.rect().bottomLeft())))
+        row = QHBoxLayout()
         row.addWidget(self.tools)
-        f.addRow(row)
         self.layout_button = QPushButton("Edit photo layout...")
         self.layout_button.clicked.connect(self.edit_layout)
-        f.addRow(self.layout_button)
-        shortcut = QShortcut(QKeySequence("Ctrl+D"), self)
-        shortcut.setContext(Qt.WidgetWithChildrenShortcut)
-        shortcut.activated.connect(self.duplicate)
+        row.addWidget(self.layout_button)
+        f.addRow(row)
+        for widget in (self, self.list):
+            shortcut = QShortcut(QKeySequence("Ctrl+D"), widget)
+            shortcut.setContext(Qt.WidgetWithChildrenShortcut)
+            shortcut.activated.connect(self.duplicate)
         self.fields = []
         for label, lo, hi in (("Centre X", -60, 60), ("Centre Y", -60, 60), ("Width", 0.1, 120),
                               ("Rotation", -360, 360)):
@@ -68,7 +74,14 @@ class MixedLayers(QGroupBox):
         self.note.setWordWrap(True)
         f.addRow(self.note)
         self.priority.toggled.connect(self.refresh)
-        self.list.currentIndexChanged.connect(self.select)
+        self.list.currentRowChanged.connect(self._row_changed)
+        self.list.itemPressed.connect(lambda _: self.tool.setCurrentIndex(1))
+        self.tool.currentIndexChanged.connect(self.select)
+        self.select()
+
+    def _row_changed(self, row):
+        if row >= 0:
+            self.tool.setCurrentIndex(1)
         self.select()
 
     def browse(self):
@@ -88,9 +101,7 @@ class MixedLayers(QGroupBox):
                 with Image.open(file) as im:
                     w, h = im.size
                     im.thumbnail((768, 768))
-                    rgba = im.convert("RGBA")
-                    thumb = ImageOps.grayscale(rgba).convert("RGBA")
-                    thumb.putalpha(rgba.getchannel("A"))
+                    thumb = im.convert("RGBA")
                     img = QImage(thumb.tobytes(), thumb.width, thumb.height, QImage.Format_RGBA8888).copy()
                 x, y = centre or (0, -40)
                 if placements:
@@ -112,7 +123,7 @@ class MixedLayers(QGroupBox):
             at += 1
             self.photos.insert(index, (str(Path(file).resolve()), img, p, h/w))
             self.list.insertItem(index, Path(file).name)
-            self.list.setCurrentIndex(index)
+            self.list.setCurrentRow(index)
             self.tool.setCurrentIndex(1)
         if at:
             self.select()
@@ -120,7 +131,7 @@ class MixedLayers(QGroupBox):
         return errors
 
     def remove_photo(self):
-        i = self.list.currentIndex()
+        i = self.list.currentRow()
         if i >= 0:
             before = self.snapshot()
             self.photos.pop(i)
@@ -128,7 +139,7 @@ class MixedLayers(QGroupBox):
             self._record(before)
 
     def snapshot(self):
-        return list(self.photos), self.list.currentIndex()
+        return list(self.photos), self.list.currentRow()
 
     def _record(self, before):
         if before[0] != self.photos:
@@ -141,7 +152,7 @@ class MixedLayers(QGroupBox):
         self.list.blockSignals(True)
         self.list.clear()
         self.list.addItems([Path(file).name for file, *_ in self.photos])
-        self.list.setCurrentIndex(index)
+        self.list.setCurrentRow(index)
         self.list.blockSignals(False)
         self.select()
 
@@ -166,17 +177,23 @@ class MixedLayers(QGroupBox):
             self._before_drag = None
 
     def _edit_photo(self, change):
-        i = self.list.currentIndex()
-        if i >= 0:
-            before = self.snapshot()
-            path, image, p, ratio = self.photos[i]
-            self.photos[i] = path, image, change(p), ratio
-            self.select()
-            if self._before_drag is None:
-                self._record(before)
+        p = self.current()
+        if p is not None:
+            self.set_placement(change(p))
+
+    def set_placement(self, placement):
+        i = self.list.currentRow()
+        if self.current() is None:
+            return
+        before = self.snapshot() if self._before_drag is None else None
+        path, image, _, ratio = self.photos[i]
+        self.photos[i] = path, image, placement, ratio
+        self.select()
+        if before is not None:
+            self._record(before)
 
     def _reorder(self, how):
-        i = self.list.currentIndex()
+        i = self.list.currentRow()
         if i < 0:
             return
         before = self.snapshot()
@@ -187,8 +204,8 @@ class MixedLayers(QGroupBox):
         self._record(before)
 
     def duplicate(self):
-        i = self.list.currentIndex()
-        if i >= 0:
+        i = self.list.currentRow()
+        if self.current() is not None:
             before = self.snapshot()
             path, image, p, ratio = self.photos[i]
             self.photos.append((path, image, replace(p, x_mm=min(60, p.x_mm + 3),
@@ -197,7 +214,7 @@ class MixedLayers(QGroupBox):
             self._record(before)
 
     def photo_menu(self, pos):
-        i = self.list.currentIndex()
+        i = self.list.currentRow()
         if i >= 0:
             photo_menu(self, [i], len(self.photos), self._reorder, self._edit_photo, self.duplicate,
                        self.remove_photo,
@@ -229,7 +246,7 @@ class MixedLayers(QGroupBox):
         layout.addWidget(canvas, 1)
         poses = [p for _, _, p, _ in self.photos]
         pixmaps = [QPixmap.fromImage(img) for _, img, _, _ in self.photos]
-        current = self.list.currentIndex()
+        current = self.list.currentRow()
 
         def select(rows, index):
             nonlocal current
@@ -262,12 +279,12 @@ class MixedLayers(QGroupBox):
         if dialog.exec() == QDialog.Accepted:
             before = self.snapshot()
             self._load([(path, img, p, ratio) for (path, img, _, ratio), p in zip(self.photos, poses)],
-                       current if current >= 0 else self.list.currentIndex())
+                       current if current >= 0 else self.list.currentRow())
             self._record(before)
 
     def select(self, *_):
-        i = self.list.currentIndex()
-        valid = 0 <= i < len(self.photos)
+        i = self.list.currentRow()
+        valid = self.tool.currentIndex() == 1 and 0 <= i < len(self.photos)
         self.remove.setEnabled(valid)
         self.tools.setEnabled(valid)
         self.layout_button.setEnabled(valid)
@@ -282,36 +299,30 @@ class MixedLayers(QGroupBox):
         self.refresh()
 
     def edit(self, *_):
-        i = self.list.currentIndex()
-        if not 0 <= i < len(self.photos):
+        p = self.current()
+        if p is None:
             return
-        path, img, p, ratio = self.photos[i]
+        ratio = self.photos[self.list.currentRow()][3]
         x, y, w, rot = [s.value() for s in self.fields]
-        before = self.snapshot()
-        self.photos[i] = path, img, replace(p, x_mm=x, y_mm=y, width_mm=w, height_mm=w * ratio,
-                                           rotation_deg=rot), ratio
-        self.refresh()
-        if self._before_drag is None:
-            self._record(before)
+        self.set_placement(replace(p, x_mm=x, y_mm=y, width_mm=w, height_mm=w * ratio, rotation_deg=rot))
 
     def move(self, x, y):
-        self.fields[0].blockSignals(True)
-        self.fields[0].setValue(x)
-        self.fields[0].blockSignals(False)
-        self.fields[1].blockSignals(True)
-        self.fields[1].setValue(y)
-        self.fields[1].blockSignals(False)
-        self.edit()
+        self._edit_photo(lambda p: replace(p, x_mm=max(-60, min(60, x)), y_mm=max(-60, min(60, y))))
+
+    def current(self):
+        i = self.list.currentRow()
+        if self.tool.currentIndex() == 1 and 0 <= i < len(self.photos):
+            return self.photos[i][2]
+        return None
 
     def hit(self, x, y):
-        for i in reversed(range(len(self.photos))):
-            p = self.photos[i][2]
-            t = math.radians(p.rotation_deg)
-            dx, dy = x - p.x_mm, y - p.y_mm
-            if (abs(dx * math.cos(t) - dy * math.sin(t)) <= p.width_mm/2 and
-                    abs(dx * math.sin(t) + dy * math.cos(t)) <= p.height_mm/2):
-                return i
-        return None
+        p = self.current()
+        if p is None:
+            return False
+        t = math.radians(p.rotation_deg)
+        dx, dy = x - p.x_mm, y - p.y_mm
+        return (abs(dx * math.cos(t) - dy * math.sin(t)) <= p.width_mm/2 and
+                abs(dx * math.sin(t) + dy * math.cos(t)) <= p.height_mm/2)
 
     def spec(self):
         return {"priority": self.priority.isChecked(), "photos": [dict(file=f, **vars(p)) for f, _, p, _ in self.photos]}
@@ -333,7 +344,7 @@ class MixedLayers(QGroupBox):
         status = "Measured patch." if self.measured else "Estimated patch; Preview target measures its area."
         if conflicts:
             status += (" Cut from photos: " if self.priority.isChecked() else " Overlap: ") + ", ".join(conflicts)
-        self.note.setText(status)
+        self.note.setText(status + " Photos are shown in colour here and recorded in grey.")
         side = 640
         self.ink = QImage(side, side, QImage.Format_RGBA8888)
         self.ink.fill(Qt.transparent)
@@ -365,6 +376,7 @@ class MixedLayers(QGroupBox):
         q.setClipPath(ring)
         if conflicts and not self.priority.isChecked():
             q.fillPath(used.intersected(patch), QColor(245, 45, 50, 180))
+        q.setClipping(False)
         q.setPen(QPen(QColor("#5ee1ac" if self.priority.isChecked() else "#ffbd55"), .5,
                       Qt.SolidLine if self.measured else Qt.DashLine))
         q.drawPath(patch)

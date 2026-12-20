@@ -19,13 +19,14 @@ import re
 from pathlib import Path
 
 import numpy as np
-from PySide6.QtCore import QEvent, QSignalBlocker, Qt, Signal
-from PySide6.QtGui import QColor, QKeyEvent, QKeySequence, QMatrix4x4, QShortcut, QVector3D
+from PySide6.QtCore import QEvent, QPointF, QRectF, QSignalBlocker, Qt, Signal
+from PySide6.QtGui import QColor, QKeyEvent, QKeySequence, QMatrix4x4, QPainter, QPen, QPolygonF, QShortcut, QVector3D
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QColorDialog, QComboBox, QDoubleSpinBox, QFileDialog,
                                QFormLayout, QGroupBox, QHBoxLayout, QLabel, QListWidget, QMessageBox, QPushButton,
                                QScrollArea, QSplitter, QVBoxLayout, QWidget)
 
 from .widgets import show_tutorial
+from .disc_canvas import DiscCanvas, drag_photo_handle
 from .mixed_layers import MixedLayers, PHOTO_TYPES
 from ..model_mesh import Surface, load_mesh, read_texture
 
@@ -282,7 +283,53 @@ if gl is not None:
             f = self._np(self.opts["center"]) - self._np(self.cameraPosition())
             return f / max(np.linalg.norm(f), 1e-12)
 
+        def _project(self, x, y):
+            rect = self.rect()
+            vp = rect.getRect()
+            v = QVector3D(x, 0, y).project(self.viewMatrix(), self.projectionMatrix(vp, vp), rect)
+            return QPointF(v.x(), rect.height() - v.y())
+
+        def _photo_handles(self, p):
+            corners = [self._project(x, y) for x, y in p.corners()]
+            a = math.radians(p.rotation_deg)
+            r = p.height_mm / 2 + 6
+            knob = self._project(p.x_mm + r * math.sin(a), p.y_mm + r * math.cos(a))
+            return corners, knob
+
+        def paintGL(self):
+            super().paintGL()
+            layers = self.editor.layers
+            p = layers.current()
+            if p is None or layers.isHidden():
+                return
+            # Paint in screen space so the handles stay legible above meshes and at any zoom.
+            corners, knob = self._photo_handles(p)
+            with QPainter(self) as painter:
+                painter.setRenderHint(QPainter.Antialiasing)
+                color = "#ff6b5e" if p.outside_ring(*layers.ring) else "#ffcc66"
+                painter.setPen(QPen(QColor(color), 1.5, Qt.DashLine))
+                painter.drawPolygon(QPolygonF(corners))
+                painter.setPen(QPen(QColor("#76b9ff"), 1.5))
+                painter.drawLine((corners[2] + corners[3]) / 2, knob)
+                if self.drag and self.drag["mode"] == "photo":
+                    lines = self.drag["guides"]
+                    if self.drag["handle"] is None:
+                        lines = DiscCanvas.rotation_lines(p, p.rotation_deg)
+                        painter.setPen(QColor("#ffcc66"))
+                        painter.drawText(self._project(p.x_mm, p.y_mm) + QPointF(8, 16), f"{p.rotation_deg:.1f}\u00b0")
+                    for x0, y0, x1, y1, color, width, dashed in lines:
+                        painter.setPen(QPen(QColor(color), width, Qt.DashLine if dashed else Qt.SolidLine))
+                        painter.drawLine(self._project(x0, -y0), self._project(x1, -y1))
+                painter.setPen(QPen(QColor("#101318"), 1))
+                painter.setBrush(QColor("#ffcc66"))
+                for point in corners:
+                    painter.drawRect(QRectF(point.x() - 5, point.y() - 5, 10, 10))
+                painter.setBrush(QColor("#76b9ff"))
+                painter.drawEllipse(knob, 5, 5)
+
         def mousePressEvent(self, ev):
+            if self.drag is not None:
+                return
             super().mousePressEvent(ev)
             self.press = ev.position()
             self.drag = None
@@ -296,21 +343,28 @@ if gl is not None:
                     return
                 x, y = hit[0], hit[2]
                 if layers.tool.currentIndex() == 1:
-                    i = layers.hit(x, y)
-                    if i is not None:
-                        layers.list.setCurrentIndex(i)
-                        p = layers.photos[i][2]
-                        layers.begin_drag()
-                        self.drag = {"mode": "photo", "offset": (p.x_mm-x, p.y_mm-y), "start": (p.x_mm, p.y_mm)}
+                    p = layers.current()
+                    if p is None:
+                        return
+                    corners, knob = self._photo_handles(p)
+                    handles = [(-1, 1), (1, 1), (1, -1), (-1, -1), None]
+                    distances = [(point - self.press).manhattanLength() for point in [*corners, knob]]
+                    closest = min(range(len(distances)), key=distances.__getitem__)
+                    handle = handles[closest] if distances[closest] <= 10 else "move"
+                    if handle == "move" and not layers.hit(x, y):
+                        return
+                    layers.begin_drag()
+                    self.drag = {"mode": "photo", "handle": handle, "start": p, "press": QPointF(x, -y),
+                                 "guides": [], "row": layers.list.currentRow()}
+                    self.update()
                 elif layers.box:
                     x0, x1, y0, y1 = layers.box
                     if x0 <= x <= x1 and y0 <= y <= y1:
                         self.drag = {"mode": "patch", "last_y": y}
                 return
-            i = self.editor.pick(o, d)
+            i = self.editor.pick(o, d, selected_only=True)
             if i is None:
                 return
-            self.editor.select(i)
             m = self.editor.models[i]
             mods = ev.modifiers()
             mode = "rotate" if mods & Qt.ControlModifier else "depth" if mods & Qt.ShiftModifier else "move"
@@ -319,6 +373,28 @@ if gl is not None:
             self.drag = {"mode": mode, "model": m, "start": (m.x, m.y, m.depth, m.yaw, m.pitch), "normal": normal,
                          "centre": centre, "hit": _plane_hit(o, d, centre, normal),
                          "px": self.pixelSize(QVector3D(*centre)), "moved": False, "before": self.editor._snapshot()}
+
+        def _drag_photo(self, g, pos, modifiers):
+            layers = self.editor.layers
+            if layers.list.currentRow() != g["row"] or layers.current() is None:
+                return
+            p = g["start"]
+            if g["handle"] == "move":
+                delta = pos - g["press"]
+                if modifiers & Qt.ShiftModifier:
+                    if abs(delta.x()) >= abs(delta.y()):
+                        delta.setY(0)
+                    else:
+                        delta.setX(0)
+                layers.move(p.x_mm + delta.x(), p.y_mm - delta.y())
+                return
+            g["guides"].clear()
+            others = [v[2] for i, v in enumerate(layers.photos) if i != g["row"]]
+            px = self.pixelSize(QVector3D(p.x_mm, 0, p.y_mm))
+            placed = drag_photo_handle(p, g["handle"], g["press"], pos, modifiers, others=others,
+                                       px_per_mm=1 / max(px, 1e-6),
+                                       guide=lambda *line: g["guides"].append((*line, False)))
+            layers.set_placement(placed)
 
         def mouseMoveEvent(self, ev):
             if self.drag is None:
@@ -334,15 +410,7 @@ if gl is not None:
                 hit = _plane_hit(*self.ray(ev.position()), np.zeros(3), np.array([0., 1., 0.]))
                 if hit is not None:
                     if g["mode"] == "photo":
-                        dx, dy = g["offset"]
-                        x, y = hit[0] + dx, hit[2] + dy
-                        if ev.modifiers() & Qt.ShiftModifier:
-                            sx, sy = g["start"]
-                            if abs(x - sx) >= abs(y - sy):
-                                y = sy
-                            else:
-                                x = sx
-                        self.editor.layers.move(x, y)
+                        self._drag_photo(g, QPointF(hit[0], -hit[2]), ev.modifiers())
                     else:
                         self.editor.patch_shift.emit(hit[2]-g["last_y"])
                         g["last_y"] = hit[2]
@@ -366,11 +434,14 @@ if gl is not None:
             self.editor.model_moved(m)
 
         def mouseReleaseEvent(self, ev):
+            if self.drag is not None and ev.button() != Qt.LeftButton:
+                return
             layers = self.editor.layers
             drag, self.drag = self.drag, None
             if drag is not None:
                 if drag["mode"] == "photo":
                     layers.end_drag()
+                    self.update()
                 if drag.get("moved", False):
                     self.editor._commit_edit(drag["before"])
             super().mouseReleaseEvent(ev)
@@ -378,17 +449,14 @@ if gl is not None:
                     (ev.position() - self.press).manhattanLength() < QApplication.startDragDistance() and
                     not layers.isHidden() and layers.tool.currentIndex() == 1):
                 hit = _plane_hit(*self.ray(ev.position()), np.zeros(3), np.array([0., 1., 0.]))
-                if hit is not None:
-                    i = layers.hit(hit[0], hit[2])
-                    if i is not None:
-                        layers.list.setCurrentIndex(i)
-                        layers.photo_menu(ev.globalPosition().toPoint())
+                if hit is not None and layers.hit(hit[0], hit[2]):
+                    layers.photo_menu(ev.globalPosition().toPoint())
 
         def wheelEvent(self, ev):
             m = self.editor.current()
             layers = self.editor.layers
             if not layers.isHidden() and layers.tool.currentIndex() and ev.modifiers() & Qt.ShiftModifier:
-                if layers.tool.currentIndex() == 1 and layers.photos:
+                if layers.current() is not None:
                     width = layers.fields[2]
                     width.setValue(width.value() * 1.1 ** (ev.angleDelta().y() / 120))
                 ev.accept()
@@ -403,17 +471,19 @@ if gl is not None:
             super().wheelEvent(ev)
 
         def keyPressEvent(self, ev):
+            if self.drag is not None:
+                return
             layers = self.editor.layers
             if not layers.isHidden() and layers.tool.currentIndex() == 1:
                 if ev.key() == Qt.Key_D and ev.modifiers() == Qt.ControlModifier:
                     layers.duplicate()
                     return
                 arrows = {Qt.Key_Left: (-1, 0), Qt.Key_Right: (1, 0), Qt.Key_Up: (0, 1), Qt.Key_Down: (0, -1)}
-                if ev.key() in arrows and layers.list.currentIndex() >= 0:
+                if ev.key() in arrows and layers.current() is not None:
                     dx, dy = arrows[ev.key()]
                     mods = ev.modifiers()
                     step = 0.05 if mods & Qt.ControlModifier else 2 if mods & Qt.ShiftModifier else 0.2
-                    p = layers.photos[layers.list.currentIndex()][2]
+                    p = layers.current()
                     layers.move(p.x_mm + step * dx, p.y_mm + step * dy)
                     return
             if ev.key() == Qt.Key_Delete:
@@ -503,9 +573,10 @@ class SceneEditor(QWidget):
             lab.setWordWrap(True)
             lab.setAlignment(Qt.AlignCenter)
             ll.addWidget(lab, 1)
-        hint = QLabel("Left-drag: orbit, or move the model under the mouse. Shift+drag: depth. Ctrl+drag: turn. "
-                      "Shift+wheel: size (it keeps the model's proportions). Right-drag: pan. Wheel: zoom. Delete: "
-                      "remove. Ctrl+Z / Ctrl+Y: undo / redo. Drop model files here.")
+        hint = QLabel("Choose a model or photo on the right, then drag it here. Model: Shift+drag for depth, "
+                      "Ctrl+drag to turn. Photo: drag a corner to resize or the blue dot to rotate. "
+                      "Shift+wheel: size. Drag empty space to orbit. Right-drag: pan. Wheel: zoom. "
+                      "Delete: remove. Ctrl+Z / Ctrl+Y: undo / redo.")
         hint.setWordWrap(True)
         hint.setStyleSheet("color: #bcb3cc")
         ll.addWidget(hint)
@@ -514,28 +585,37 @@ class SceneEditor(QWidget):
         ll.addWidget(self.note_label)
         split.addWidget(left)
 
-        right = QWidget()
-        rl = QVBoxLayout(right)
+        sidebar = QWidget()
+        stack = QVBoxLayout(sidebar)
+        stack.setContentsMargins(0, 0, 0, 0)
         model_help = QPushButton("Tutorial: 3D models")
         model_help.setToolTip("Import, position, rotate and light a model. Try a two-model example.")
         model_help.clicked.connect(lambda: show_tutorial(self, "3d-models", "3D models tutorial"))
-        rl.addWidget(model_help)
-        row = QHBoxLayout()
+        stack.addWidget(model_help)
+        columns = QHBoxLayout()
+        models = QVBoxLayout()
         add = QPushButton("Add models...")
         add.setToolTip("OBJ, PLY, STL or GLB files. Base-colour images are used when available.")
         add.clicked.connect(self._add_dialog)
         self.remove_btn = QPushButton("Remove")
         self.remove_btn.clicked.connect(self.remove_current)
-        row.addWidget(add)
-        row.addWidget(self.remove_btn)
-        rl.addLayout(row)
+        models.addWidget(add)
         self.list = QListWidget()
         self.list.setSelectionMode(QAbstractItemView.SingleSelection)
         self.list.setMaximumHeight(110)
         self.list.currentRowChanged.connect(self._row_changed)
-        rl.addWidget(self.list)
+        self.list.itemPressed.connect(lambda _: self.layers.tool.setCurrentIndex(0))
+        models.addWidget(self.list)
+        models.addWidget(self.remove_btn)
+        columns.addLayout(models, 1)
         self.layers = MixedLayers()
+        columns.addWidget(self.layers.column, 1)
+        stack.addLayout(columns)
+        self.layers.tool.currentIndexChanged.connect(self._selection_changed)
+        self.layers.changed.connect(self.sync_texture)
         self.layers.changed.connect(self.photos_changed)
+        right = QWidget()
+        rl = QVBoxLayout(right)
         rl.addWidget(self.layers)
 
         self.props = QGroupBox("Selected model")
@@ -616,7 +696,8 @@ class SceneEditor(QWidget):
         scroll.setWidgetResizable(True)
         scroll.setWidget(right)
         scroll.setMinimumWidth(290)
-        split.addWidget(scroll)
+        stack.addWidget(scroll, 1)
+        split.addWidget(sidebar)
         split.setStretchFactor(0, 3)
         split.setStretchFactor(1, 1)
 
@@ -688,9 +769,22 @@ class SceneEditor(QWidget):
             self._bump()
 
     def show_mixture(self, enabled):
+        was_enabled = not self.layers.isHidden()
         self.layers.setVisible(enabled)
+        self.layers.column.setVisible(enabled)
         if self.mix_texture is not None:
             self.mix_texture.setVisible(enabled)
+        if was_enabled != enabled:
+            self._selection_changed()
+
+    def _selection_changed(self):
+        mode = 0 if self.layers.isHidden() else self.layers.tool.currentIndex()
+        for i, widget in enumerate((self.list, self.layers.list)):
+            if widget.currentItem() is not None:
+                widget.currentItem().setSelected(mode == i)
+        self._show_props()
+        if self.view is not None:
+            self.view.update()
 
     def sync_texture(self):
         if self.view is None or self.layers.isHidden():
@@ -913,6 +1007,8 @@ class SceneEditor(QWidget):
             if obj.text() == obj.prefix() + obj.textFromValue(obj.value()) + obj.suffix():
                 event.ignore()
                 return True
+            event.accept()
+            return True
         return super().eventFilter(obj, event)
 
     def _snapshot(self):
@@ -937,8 +1033,15 @@ class SceneEditor(QWidget):
         if self.view is not None and self.view.drag is not None:
             return
         focus = QApplication.focusWidget()
+        if isinstance(focus, QDoubleSpinBox):
+            line = focus.lineEdit()
+            formatted = focus.prefix() + focus.textFromValue(focus.value()) + focus.suffix()
+            if focus.text() != formatted and (line.isUndoAvailable() if undo else line.isRedoAvailable()):
+                line.undo() if undo else line.redo()
+                return
         if (not self.layers.isHidden() and focus is not None
-                and (self.layers.isAncestorOf(focus)
+                and (self.layers.column.isAncestorOf(focus)
+                     or (self.layers.isAncestorOf(focus) and self.layers.tool.currentIndex() == 1)
                      or (focus is self.view and self.layers.tool.currentIndex() == 1))):
             self.layers.history(undo)
             return
@@ -1078,13 +1181,16 @@ class SceneEditor(QWidget):
         return self.models[i] if 0 <= i < len(self.models) else None
 
     def select(self, i):
+        self.layers.tool.setCurrentIndex(0)
         if self.list.currentRow() != i:
             self.list.setCurrentRow(i)
 
-    def pick(self, origin, direction):
+    def pick(self, origin, direction, selected_only=False):
         """Index of the nearest model whose box the ray (editor frame, mm) meets, or None."""
         best, best_t = None, math.inf
         for i, m in enumerate(self.models):
+            if selected_only and i != self.list.currentRow():
+                continue
             inv = np.linalg.inv(m.matrix())
             o = inv[:3, :3] @ origin + inv[:3, 3]
             d = inv[:3, :3] @ direction
@@ -1098,6 +1204,9 @@ class SceneEditor(QWidget):
 
     def model_moved(self, m):
         """Refresh a model whose pose or size changed in the view."""
+        if m is None:
+            self._bump()
+            return
         self._sync_item(m)
         if m is self.current():
             self._show_props()
@@ -1114,7 +1223,7 @@ class SceneEditor(QWidget):
     def _show_box(self, m):
         if self.view is None:
             return
-        if m is None:
+        if m is None or (not self.layers.isHidden() and self.layers.tool.currentIndex() != 0):
             self.box_item.setVisible(False)
             return
         c = m.corners()
@@ -1123,13 +1232,16 @@ class SceneEditor(QWidget):
         self.box_item.setVisible(True)
 
     # ---- the property form ------------------------------------------------------------------------------------
-    def _row_changed(self, _row):
+    def _row_changed(self, row):
+        if row >= 0:
+            self.layers.tool.setCurrentIndex(0)
         self._show_props()
 
     def _show_props(self):
         m = self.current()
-        self.props.setEnabled(m is not None)
-        self.remove_btn.setEnabled(m is not None)
+        active = m is not None and (self.layers.isHidden() or self.layers.tool.currentIndex() == 0)
+        self.props.setEnabled(active)
+        self.remove_btn.setEnabled(active)
         widgets = (self.x, self.y, self.depth, self.yaw, self.pitch, self.roll, self.size, self.up)
         for w in widgets:
             w.blockSignals(True)
@@ -1239,6 +1351,12 @@ class SceneEditor(QWidget):
         p = np.concatenate([m.corners() for m in self.models])
         return (0.5 * (p[:, 0].min() + p[:, 0].max()), 0.5 * (p[:, 2].min() + p[:, 2].max()))
 
+    def estimated_patch(self, radius):
+        """Front-view extent of the whole arrangement, centred at the patch, not a recording measurement."""
+        p = np.concatenate([m.corners() for m in self.models])
+        w, h = np.maximum(np.ptp(p[:, [0, 2]], axis=0), 0.5)
+        return (-w / 2, w / 2, radius - h / 2, radius + h / 2)
+
     def _note(self):
         if self.engine == "window":
             text = ("Whole disc: the scene is used at true scale. The models show through the disc as through a "
@@ -1246,11 +1364,9 @@ class SceneEditor(QWidget):
                     "is seen. The disc steers light along its tracks only, so the parts at 3 and 9 o'clock stay "
                     "dark: place the models above and below the hub.")
         else:
-            text = ("Patch: the engine scales the arrangement to fit a patch of the disc (its size is set in the "
-                    "Size section) and keeps it as the eye sees it. Only the models' places, turns and sizes "
-                    "relative to each other matter here; the nearest point is put at the Nearest depth. To make the "
-                    "scene come out of the disc (a relief), choose Depth placement: Out of the disc in the hologram "
-                    "settings: moving the models nearer or farther here does not change it.")
+            text = ("Patch: with Largest that fits, the dashed outline follows the models' size. Preview target "
+                    "measures the actual recording area. The engine fits all models together; set Scene width "
+                    "for a specific size and Depth placement for depth or relief.")
         self.note_label.setText(text)
 
     # ---- views ------------------------------------------------------------------------------------------------

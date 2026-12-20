@@ -15,7 +15,7 @@ Switch back to **Model texture** to restore the original maps, or **Solid colour
 - **Move:** left-drag the model. Enter **Centre X** (right), **Centre Y** (up) and **Depth** (positive behind, negative in front) in mm. A whole-disc window preserves absolute depth. A **patch** fits the models together: **Depth** positions them relative to one another, **Depth placement** positions the group against the disc. Choose **Out of the disc (relief)** for a floating object.
 - **Change depth:** Shift + left-drag on the model. Check the result using **Side** or **Top**.
 - **Turn:** Ctrl + left-drag, or type **Yaw** (turn left/right), **Pitch** (tip up/down) or **Roll** (tilt sideways).
-- **Resize:** Shift + wheel in the view changes the selected model's **Size**. Size is the longest side of its box before rotation, not its distance from the eye.
+- **Resize:** Shift + wheel in the view changes the selected model's **Size**. Size is the longest side of its box before rotation, not its distance from the eye. With **Largest that fits**, the dashed patch estimate follows all the model boxes together. This does not set the recorded width. Use **Preview target** for the measured outline or turn off **Largest that fits** to specify **Scene width**.
 
 Use **Ctrl+Z** to undo and **Ctrl+Y** to redo model and lighting edits, including adding or removing models. A model drag counts as one edit. Opening a saved arrangement starts a new history.
 
@@ -40,14 +40,14 @@ Use **Save arrangement...** to keep model paths, texture choices, placement and 
 ## Try it: a photo frame around a hologram
 
 1. Select **Patch: 3D scene (path tracing)**, open **3D scene** and click **Viewer**. Drop a model and a photo from Explorer. The model goes into the hologram; the photo becomes monochrome artwork on the DVD surface.
-2. Set **Drag tool** to **Move photos on disc**. Drag the photo over the patch outline. Use **Width** and **Rotation** in **Classic photos on the disc** to make it cover the patch. Right-click the photo or open **Photo tools...** to flip, duplicate, reorder, centre or fit it. Red means the photo's rectangle overlaps the reserved area; even a transparent photo border counts.
+2. Choose the photo in the right-hand list beside the models. Only the selected item moves, even if a model or another photo is in front. Photos keep their colours in the editor, not on the DVD. Drag the photo over the patch outline. Drag a yellow corner to resize around the opposite corner or the blue dot to rotate. Shift rotates in 15-degree steps; Alt disables snapping to angles or neighbouring photo edges. Right-click the selected photo or open **Photo tools...** to flip, duplicate, reorder, centre or fit it. A red fill marks overlap with the patch; even a transparent photo border counts.
 
    **Photo tools...** also arranges all photos around the writing ring. **Edit photo layout...** opens the flat
    disc editor with the same resize handles, rotation guides and snapping as Classic. Ctrl-click to move
    several photos together. Use **Ctrl+Z** / **Ctrl+Y** to undo and redo. Shift-drag constrains motion to one
    axis; arrow keys nudge the selected photo. The photo controls and the 3D view in **Move photos on disc** mode
    use the separate photo history.
-3. Click **Give hologram priority**. Only the part inside the patch disappears. If the photo extends around all four sides it becomes a frame. Use **Move patch (12 o'clock)** and drag the outline up or down: the photo reappears where the patch used to be. Switch back to **Edit 3D models** to arrange the objects inside the patch.
+3. Click **Give hologram priority**. Only the part inside the patch disappears. If the photo extends around all four sides it becomes a frame. Use **Move patch (12 o'clock)** and drag the outline up or down: the photo reappears where the patch used to be. Select a model in the other list to edit it again.
 4. A dashed outline is an **estimate**. **Preview target** measures the area required by the actual recording frames. Both **3D scene** and **Layout on the disc** show the cut. **Compute** checks the actual area again before writing the combined ISO.
 
 **Keep the originals:** the arrangement references both the meshes and the photos. Neither the crop nor the rotation changes the original files. The optical simulation shows the hologram, not a prediction of reflections from the photos.

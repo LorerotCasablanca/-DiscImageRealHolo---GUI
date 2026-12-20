@@ -1004,7 +1004,9 @@ class HologramPanel(ModePanel):
                                           auto_size=self.auto_size.isChecked(), auto_radius=self.auto_radius.isChecked())
         box = info.get("reserved_box_mm") if info else None
         measured = box is not None
-        if not measured:
+        if not measured and self.auto_size.isChecked() and self.editor.models:
+            box = self.editor.estimated_patch(radius or self.radius.value())
+        elif not measured:
             f = self.frame
             size, radius = size or self.size.value(), radius or self.radius.value()
             x, y = f["cx"], radius + size * f["dy"]

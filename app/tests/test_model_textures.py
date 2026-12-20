@@ -162,6 +162,82 @@ def test_photo_and_model_shortcuts_keep_separate_history(editor, panel_obj, tmp_
     assert editor.list.currentRow() == 0 and len(editor.models) == 1
 
 
+def test_scene_drag_only_edits_the_selected_layer(editor, panel_obj, tmp_path):
+    view = editor.view
+    if view is None:
+        pytest.skip("The 3D viewport is unavailable")
+    photo = tmp_path / "red.png"
+    Image.new("RGBA", (32, 16), (255, 0, 0, 128)).save(photo)
+    editor.resize(1060, 840)
+    assert editor.add_files([panel_obj, panel_obj, photo, photo], interactive=False, centre=(0, 40)) == []
+    layers = editor.layers
+    editor.select(1)
+    editor.x.setValue(0)
+    editor.depth.setValue(-10)
+    show_editor(editor)
+    assert layers.photos[0][1].pixelColor(0, 0).getRgb() == (255, 0, 0, 128)
+    assert editor.list.isVisible() and layers.list.isVisible()
+    assert editor.list.mapTo(editor, editor.list.rect().topRight()).x() < \
+        layers.list.mapTo(editor, layers.list.rect().topLeft()).x()
+
+    def choose(widget, row):
+        QTest.mouseClick(widget.viewport(), Qt.LeftButton, pos=widget.visualItemRect(widget.item(row)).center())
+
+    def drag(start, end):
+        QTest.mousePress(view, Qt.LeftButton, pos=start)
+        QTest.mouseMove(view, end)
+        QTest.mouseRelease(view, Qt.LeftButton, pos=end)
+
+    choose(layers.list, 0)
+    assert not editor.list.selectedItems() and not editor.box_item.visible()
+    models = [m.to_json() for m in editor.models]
+    original = layers.spec()
+    start = view._project(0, 40).toPoint()
+    assert editor.pick(*view.ray(QPointF(start))) == 1
+    drag(start, start + QPoint(20, 0))
+    assert layers.photos[0][2].x_mm > 0 and layers.photos[1][2].x_mm == 0
+    assert [m.to_json() for m in editor.models] == models
+    assert layers.history(True) and layers.spec() == original
+
+    choose(editor.list, 0)
+    assert not layers.list.selectedItems() and editor.box_item.visible()
+    drag(start, start + QPoint(20, 0))
+    assert editor.models[0].x > 0 and editor.models[1].x == 0 and layers.spec() == original
+    choose(layers.list, 0)  # same row as before: reselect even though the row index didn't change
+    assert layers.current() is not None and not editor.list.selectedItems()
+
+
+def test_3d_photo_handles_keep_opposite_corner_and_rotate(editor, tmp_path):
+    view = editor.view
+    if view is None:
+        pytest.skip("The 3D viewport is unavailable")
+    photo = tmp_path / "photo.png"
+    Image.new("RGB", (32, 16), "red").save(photo)
+    editor.resize(1060, 840)
+    assert editor.add_files([photo], interactive=False) == []
+    layers = editor.layers
+    layers.fields[3].setValue(30)
+    show_editor(editor)
+    p = layers.current()
+    corners, knob = view._photo_handles(p)
+    start = corners[2].toPoint()
+    end = (corners[2] + (corners[2] - corners[0]) * 0.2).toPoint()
+    QTest.mousePress(view, Qt.LeftButton, pos=start)
+    QTest.mouseMove(view, (start + end) / 2)
+    QTest.mouseMove(view, end)
+    QTest.mouseRelease(view, Qt.LeftButton, pos=end)
+    resized = layers.current()
+    assert resized.width_mm > p.width_mm and resized.height_mm == pytest.approx(resized.width_mm / 2)
+    assert resized.corners()[0] == pytest.approx(p.corners()[0])
+    assert layers.history(True) and layers.current() == p
+    end = view._project(p.x_mm + 12, p.y_mm).toPoint()
+    QTest.mousePress(view, Qt.LeftButton, pos=knob.toPoint())
+    QTest.mouseMove(view, end)
+    QTest.mouseRelease(view, Qt.LeftButton, pos=end)
+    assert layers.current().rotation_deg == 90 and layers.current().x_mm == p.x_mm
+    assert layers.history(True) and layers.current() == p
+
+
 def test_model_drag_is_one_undo_step(editor, panel_obj):
     view = editor.view
     if view is None:

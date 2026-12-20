@@ -204,12 +204,13 @@ class MainWindow(QMainWindow):
             ("Del", "Remove the selected hologram from the list"),
             ("Drag a yellow corner", "Resize that hologram, keeping its proportions")]),
         ("3D scene editor", [
-            ("Left drag", "Orbit the view, or move the model under the mouse"),
+            ("Left drag", "Move the model or photo selected in the lists, or orbit on empty space"),
+            ("Photo corner / blue dot", "Resize / rotate the selected photo. Shift: 15 degree steps. Alt: no snapping"),
             ("Shift + drag / Ctrl + drag", "Depth of the model / turn it"),
             ("Right drag / wheel", "Pan / zoom the view"),
-            ("Shift + wheel", "Size of the model (it keeps its proportions)"),
-            ("Del", "Remove the model (or the Classic photo while that tool is chosen)"),
-            ("Ctrl+D, arrow keys", "Duplicate, nudge the Classic photo while that tool is chosen")]),
+            ("Shift + wheel", "Resize the selected model or photo, keeping its proportions"),
+            ("Del", "Remove the selected model or photo in the view"),
+            ("Ctrl+D, arrow keys", "Duplicate, nudge the selected Classic photo in the view")]),
     )
 
     def shortcuts_html(self):

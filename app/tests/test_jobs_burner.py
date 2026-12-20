@@ -87,8 +87,8 @@ def test_burner_command_and_progress(tmp_path):
     assert "-Burn" not in cmd and cmd[cmd.index("-SectorsPerSecond") + 1] == "2705"
     with pytest.raises(ValueError):
         burner.command(tmp_path / "j.iso", "ab", "dvd-r", tmp_path, burn=True)
-    with pytest.raises(ValueError):
-        burner.command(tmp_path / "j.iso", "ab", "cd-r", tmp_path)
+    cmd = burner.command(tmp_path / "j.iso", "ab" * 32, "cd-r", tmp_path / "log")
+    assert cmd[cmd.index("-Media") + 1] == "cd-r"
     row = burner.parse_row("2026-12-03T10:00:00+01:00\t12.5\taction=4\twritten=1000/2297888\t0.0%")
     assert row.stage == "Writing" and row.written == 1000 and abs(row.fraction - 1000 / 2297888) < 1e-12
     assert burner.parse_row("hashing ...") is None
