@@ -284,8 +284,10 @@ def install_hooks(engine, scene, preview, t, mixture=None, usable=None):
                 total = t.picture.output_sectors(eng, iso.sectors_needed(eng))
                 ensure_free_space(path, total * 2048)
                 def report(done, count):
-                    t.at("image", f"Writing photos and patch: {done:,} / {count:,} sectors", done/count)
-                written = original_write(path, eng, data, picture=t.picture, progress=report, **kw)
+                    t.at("image", f"Writing photos and patch ({t.picture.renderer}): {done:,} / {count:,} sectors",
+                         done/count)
+                with t.picture.writer_context():
+                    written = original_write(path, eng, data, picture=t.picture, progress=report, **kw)
                 if not t.picture.painted:
                     raise ValueError("No Classic pixels remain in the writable ring outside the hologram.")
                 return written

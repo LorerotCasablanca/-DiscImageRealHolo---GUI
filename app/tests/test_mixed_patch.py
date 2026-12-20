@@ -10,6 +10,7 @@ import pytest
 
 ENGINE = Path(__file__).resolve().parents[2] / "engine"
 sys.path[:0] = [str(ENGINE), str(ENGINE / "scripts")]
+import mixed_picture
 from dvdgrating import dvd_chain
 from dvdgrating.geometry import DiscPreset, Spiral
 from classic.dis_classic.layout import PAYLOAD_CHANNEL_CENTRES
@@ -50,6 +51,112 @@ def test_mixed_writer_preserves_reserved_bytes_and_uses_hologram_orientation(tmp
     assert np.all(sentinel.ravel()[inside] == 0x37)
     q = sentinel ^ dvd_chain.SCRAMBLER_MASKS[(p.psn_offset >> 4) & 15]
     assert np.all(q.ravel()[outside] == 0x92)
+
+
+def test_mixed_photo_writer_adapts_to_memory_and_preserves_output(tmp_path, monkeypatch):
+    mebibyte = 1024 * 1024
+    gibibyte = 1024 * mebibyte
+    assert mixed_picture.processing_plan(4 * gibibyte, cpu_count=16) == (8, 128)
+    assert mixed_picture.processing_plan(512 * mebibyte, cpu_count=8) == (4, 32)
+    assert mixed_picture.processing_plan(64 * mebibyte, cpu_count=8) == (1, 32)
+
+    preset = DiscPreset("tiny", 24, 58, 512)
+    spiral = Spiral(preset)
+    eng = SimpleNamespace(spiral=spiral, preset=preset, t_mm=preset.channel_bit_nm * 1e-6,
+                          box=(-1, 1, 24, 26), r=np.array([24.5]), th=np.array([0.]))
+    photo = tmp_path / "photo.png"
+    Image.new("RGB", (20, 20), "white").save(photo)
+    spec = {"photos": [dict(file=str(photo), width_mm=18, height_mm=18, rotation_deg=0, x_mm=0, y_mm=25)],
+            "priority": True}
+
+    monkeypatch.setattr(mixed_picture, "processing_plan", lambda: (1, 32))
+    reference = MixedPicture(spec, eng, None, canvas_px=512)
+    monkeypatch.setattr(mixed_picture, "processing_plan", lambda: (4, 128))
+    optimized = MixedPicture(spec, eng, None, canvas_px=512)
+    expected = np.full((512, 2048), 0x37, dtype=np.uint8)
+    actual = expected.copy()
+    reference.paint(expected, 0, eng)
+    with optimized.writer_context():
+        optimized.paint(actual, 0, eng)
+
+    np.testing.assert_array_equal(actual, expected)
+    assert optimized.painted == reference.painted > 0
+
+
+@pytest.mark.parametrize("image_mode, width_mm, position, tone, binary", [
+    ("RGBA", 40, (5, 30), None, False),                         # colour, transparent edges, reserved box
+    ("L", 200, (0, 0), {"dither_strength": 0.0}, False),        # opaque grey, undithered
+    ("1", 200, (0, 0), None, True),                             # black and white palette (nearest sample)
+])
+def test_mixed_photo_gpu_writes_the_same_bytes_as_the_cpu(tmp_path, monkeypatch, image_mode, width_mm, position,
+                                                          tone, binary):
+    if mixed_picture.mixed_gpu.cupy_module() is None:
+        pytest.skip("no usable CUDA device")
+    rng = np.random.default_rng(7)
+    preset = DiscPreset("tiny", 24, 58, 512)
+    eng = SimpleNamespace(spiral=Spiral(preset), preset=preset, t_mm=preset.channel_bit_nm * 1e-6,
+                          box=(-1, 1, 24, 26), r=np.array([24.5]), th=np.array([0.]))
+    photo = tmp_path / "photo.png"
+    if binary:
+        Image.new("1", (40, 40), 1).save(photo)
+    else:
+        pixels = rng.integers(0, 256, (30, 40, 4 if image_mode == "RGBA" else 1), dtype=np.uint8)
+        Image.fromarray(pixels.squeeze(), image_mode).save(photo)
+    height_mm = width_mm * (40 if binary else 30) / 40
+    spec = {"photos": [dict(file=str(photo), width_mm=width_mm, height_mm=height_mm, rotation_deg=10,
+                            x_mm=position[0], y_mm=position[1])], "priority": True}
+    if tone is not None:
+        spec["tone"] = tone
+    monkeypatch.setattr(mixed_picture, "processing_plan", lambda: (1, 32))
+    reference = MixedPicture(spec, eng, None, canvas_px=512)
+    picture = MixedPicture(spec, eng, None, canvas_px=512)
+    assert picture.raster.has_binary_grayscale_palette == binary
+    expected = np.full((512, 2048), 0x37, dtype=np.uint8)
+    actual = expected.copy()
+    reference.paint(expected, 0, eng)
+    with picture.writer_context():
+        picture.paint(actual[:256], 0, eng)
+        assert picture.renderer == "GPU"
+        picture.paint(actual[256:], 256, eng)
+    assert picture.renderer.startswith("CPU")
+    np.testing.assert_array_equal(actual, expected)
+    assert picture.painted == reference.painted > 0
+
+
+@pytest.mark.parametrize("failure", ["setup", "kernel"])
+def test_mixed_photo_falls_back_to_cpu_when_the_gpu_fails(tmp_path, monkeypatch, capsys, failure):
+    class Painter:
+        batch_sectors = 64
+        cp = SimpleNamespace(get_default_memory_pool=lambda: SimpleNamespace(free_all_blocks=lambda: None))
+
+        def __init__(self, *args):
+            if failure == "setup":
+                raise MemoryError("only 12 MiB of graphics memory are free")
+
+        def paint(self, buf, s0, active):
+            raise RuntimeError("cudaErrorLaunchFailure")
+
+    monkeypatch.setattr(mixed_picture.mixed_gpu, "cupy_module", lambda: object())
+    monkeypatch.setattr(mixed_picture.mixed_gpu, "GpuPainter", Painter)
+    monkeypatch.setattr(mixed_picture, "processing_plan", lambda: (2, 32))
+    preset = DiscPreset("tiny", 24, 58, 512)
+    eng = SimpleNamespace(spiral=Spiral(preset), preset=preset, t_mm=preset.channel_bit_nm * 1e-6,
+                          box=(-1, 1, 24, 26), r=np.array([24.5]), th=np.array([0.]))
+    photo = tmp_path / "photo.png"
+    Image.new("RGB", (20, 20), "white").save(photo)
+    spec = {"photos": [dict(file=str(photo), width_mm=18, height_mm=18, rotation_deg=0, x_mm=0, y_mm=25)],
+            "priority": True}
+    reference = MixedPicture(spec, eng, None, canvas_px=512)
+    picture = MixedPicture(spec, eng, None, canvas_px=512)
+    expected = np.full((512, 2048), 0x37, dtype=np.uint8)
+    actual = expected.copy()
+    reference.paint(expected, 0, eng)
+    with picture.writer_context():
+        picture.paint(actual, 0, eng)
+        assert picture.renderer == "CPU, 2 threads"
+    np.testing.assert_array_equal(actual, expected)
+    assert picture.painted == reference.painted > 0
+    assert "on the CPU" in capsys.readouterr().out
 
 
 def test_mixed_accepts_and_clips_an_oversized_photo(tmp_path):
