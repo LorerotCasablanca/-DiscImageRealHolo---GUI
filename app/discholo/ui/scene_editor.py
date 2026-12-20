@@ -12,6 +12,7 @@ picture), world y = Z, world z = E + Y. The geometry is written already placed, 
 scene. A whole-disc window keeps this true scale; a patch is re-fitted by the engine (only the arrangement as seen
 from the eye matters), so for a patch the arrangement is first centred on the line of sight.
 """
+import itertools
 import json
 import math
 import re
@@ -35,6 +36,8 @@ try:
 except Exception as e:                                             # noqa: BLE001 - the editor works without its view
     gl = None
     GL_ERROR = str(e) or type(e).__name__
+
+_REVISIONS = itertools.count(1)      # SceneEditor.revision: a new number for every change of a scene
 
 
 def _headlight_shader(textured=False):
@@ -501,8 +504,8 @@ class SceneEditor(QWidget):
             lab.setAlignment(Qt.AlignCenter)
             ll.addWidget(lab, 1)
         hint = QLabel("Left-drag: orbit, or move the model under the mouse. Shift+drag: depth. Ctrl+drag: turn. "
-                      "Shift+wheel: size. Right-drag: pan. Wheel: zoom. Delete: remove. Drop model files here. "
-                      "Ctrl+Z: undo. Ctrl+Y: redo.")
+                      "Shift+wheel: size (it keeps the model's proportions). Right-drag: pan. Wheel: zoom. Delete: "
+                      "remove. Ctrl+Z / Ctrl+Y: undo / redo. Drop model files here.")
         hint.setWordWrap(True)
         hint.setStyleSheet("color: #bcb3cc")
         ll.addWidget(hint)
@@ -765,6 +768,50 @@ class SceneEditor(QWidget):
                 "lighting": {"ambient": self.ambient.value(), "key": self.key.value()},
                 "coordinates": "mm; centre to the right of and above the hub as the viewer sees the disc, depth "
                                "behind the disc"}
+
+    def undo_state(self):
+        """The models (the same objects, so that no file is read again) and the lighting, for undo."""
+        return {"models": [(m, m.to_json(), m.texture, m.external_image) for m in self.models],
+                "lighting": [self.ambient.value(), self.key.value()], "row": self.list.currentRow(),
+                "revision": self.revision}
+
+    @staticmethod
+    def undo_key(state):
+        return [d for _, d, _, _ in state["models"]], state["lighting"]
+
+    def restore_undo_state(self, state):
+        same = [m for m, *_ in state["models"]] == self.models
+        self.list.blockSignals(True)
+        if not same:
+            if self.view is not None:
+                for items in self.items:
+                    self._remove_items(items)
+            self.models, self.items = [], []
+            self.list.clear()
+        for m, d, texture, image in state["models"]:
+            shape = (m.up, m.texture)
+            m.set_from(d)
+            m.texture, m.external_image = texture, image
+            if not same:
+                self.models.append(m)
+                self.list.addItem(m.name)
+                if self.view is not None:
+                    self.items.append([])
+                    self._rebuild_items(m)
+            elif (m.up, m.texture) != shape:
+                self._rebuild_items(m)
+            self.list.item(self.models.index(m)).setText(m.name)
+            self._sync_item(m)
+        self.list.setCurrentRow(min(state["row"], len(self.models) - 1))
+        self.list.blockSignals(False)
+        for w, v in zip((self.ambient, self.key), state["lighting"]):
+            w.blockSignals(True)
+            w.setValue(v)
+            w.blockSignals(False)
+        self._show_props()
+        self._update_static()
+        self.revision = state["revision"]   # the same scene as then: what was previewed or listed with it still is
+        self.changed.emit()
 
     def export(self, folder, name, engine, eye_distance_mm=400.0):
         """Write the XML scene, placed PLY meshes and their diffuse images together; return the XML path."""
@@ -1183,7 +1230,7 @@ class SceneEditor(QWidget):
         self._lighting = self.ambient.value(), self.key.value()
 
     def _bump(self, *_):
-        self.revision += 1
+        self.revision = next(_REVISIONS)    # never reused, also after an undo went back to an older revision
         self.changed.emit()
 
     def _centre(self):
@@ -1201,7 +1248,9 @@ class SceneEditor(QWidget):
         else:
             text = ("Patch: the engine scales the arrangement to fit a patch of the disc (its size is set in the "
                     "Size section) and keeps it as the eye sees it. Only the models' places, turns and sizes "
-                    "relative to each other matter here; the nearest point is put at the Nearest depth.")
+                    "relative to each other matter here; the nearest point is put at the Nearest depth. To make the "
+                    "scene come out of the disc (a relief), choose Depth placement: Out of the disc in the hologram "
+                    "settings: moving the models nearer or farther here does not change it.")
         self.note_label.setText(text)
 
     # ---- views ------------------------------------------------------------------------------------------------

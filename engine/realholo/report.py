@@ -37,9 +37,17 @@ def luminance_per_irradiance(design, efficiency=EFFICIENCY):
     return 683.0 * v * efficiency / solid
 
 
+def clock_text(angle_deg):
+    """'12 o'clock', '3 o'clock', '1:30' for a patch angle_deg clockwise from 12 o'clock."""
+    from .config import clock
+    c = clock(angle_deg)
+    return f"{c[:-3]} o'clock" if c.endswith(":00") else c
+
+
 def draw_layout(eng, path, size=900):
-    """Left: the disc seen from its data side with the hologram at 12 o'clock. Right: seen from above, the disc
-    edge-on with the lamp and the eyes (angles true, distances to scale with each other)."""
+    """Left: the disc seen from its data side with the hologram where it is written (at 12 o'clock unless the design
+    puts it elsewhere). Right: seen from above, with the hologram turned to 12 o'clock, the disc edge-on with the
+    lamp and the eyes (angles true, distances to scale with each other)."""
     from PIL import Image, ImageDraw
     d = eng.design
     W, H = 2 * size, size
@@ -56,15 +64,19 @@ def draw_layout(eng, path, size=900):
     cx, cy = d.center_mm
     c = eng.cloud
     step = max(1, c["xcr"].size // 6000)
-    for x, y in zip(c["xcr"][::step], c["ycr"][::step]):
-        dr.point(P(cx + x, cy + y), fill=(255, 110, 110))
+    X, Y = d.to_disc(cx + c["xcr"][::step], cy + c["ycr"][::step])
+    for x, y in zip(X, Y):
+        dr.point(P(x, y), fill=(255, 110, 110))
     dr.line([P(-56, 12), P(-41, 12)], fill=(200, 200, 200), width=2)
     dr.polygon([P(-41, 13.2), P(-37, 12), P(-41, 10.8)], fill=(200, 200, 200))
     dr.text(P(-58, 17), "at 12 o'clock the track runs to the right", fill=(200, 200, 200))
     dr.text((10, 10), "Disc seen from the data side (recorded side towards you)", fill=(230, 230, 230))
     w, h = c["xcr"].max() - c["xcr"].min(), c["ycr"].max() - c["ycr"].min()
-    dr.text((10, 30), f"hologram (red): {w:.0f} x {h:.0f} mm at 12 o'clock, from {cy + c['ycr'].min():.0f} to "
+    where = clock_text(d.angle_deg)
+    dr.text((10, 30), f"hologram (red): {w:.0f} x {h:.0f} mm at {where}, from {cy + c['ycr'].min():.0f} to "
                       f"{cy + c['ycr'].max():.0f} mm from the centre", fill=(255, 120, 120))
+    if d.angle_deg % 360.0:
+        dr.text((10, 50), "to view it, turn the disc until the hologram is at 12 o'clock", fill=(255, 120, 120))
     # top view
     ox, oy = size + size // 2, int(size * 0.86)
     k = size * 0.70 / max(d.lamp_distance_mm, d.eye_distance_mm)
@@ -88,6 +100,37 @@ def draw_layout(eng, path, size=900):
     dr.line([(ox, oy), (ox - lx * k * 0.45, oy - lz * k * 0.45)], fill=(110, 110, 110), width=1)
     dr.text((ox - lx * k * 0.45 - 190, oy - lz * k * 0.45 - 16), "specular reflection", fill=(130, 130, 130))
     dr.text((size + 10, 10), "Top view", fill=(230, 230, 230))
+    im.save(path)
+
+
+def draw_disc(path, preset, patches, size=900):
+    """The disc seen from its data side with several holograms where they are written: patches [(design, cloud,
+    label)]."""
+    from PIL import Image, ImageDraw
+    im = Image.new("RGB", (size, size), (18, 18, 22))
+    dr = ImageDraw.Draw(im)
+    c0, s = size / 2, size / LAYOUT_WIDTH_MM
+
+    def P(x, y):
+        return (c0 + x * s, c0 - y * s)
+
+    for r, col in ((60, (90, 90, 110)), (preset.outer_mm, (60, 60, 80)), (preset.inner_mm, (60, 60, 80)),
+                   (7.5, (90, 90, 110))):
+        dr.ellipse([P(-r, r), P(r, -r)], outline=col, width=2)
+    colours = ((255, 110, 110), (110, 200, 255), (140, 230, 120), (255, 200, 90), (220, 140, 255), (90, 230, 220),
+               (255, 150, 200), (200, 200, 200))
+    for k, (d, c, label) in enumerate(patches):
+        col = colours[k % len(colours)]
+        cx, cy = d.center_mm
+        step = max(1, c["xcr"].size // 4000)
+        X, Y = d.to_disc(cx + c["xcr"][::step], cy + c["ycr"][::step])
+        for x, y in zip(X, Y):
+            dr.point(P(x, y), fill=col)
+        lx, ly = d.to_disc(cx, cy + float(c["ycr"].max()) + 4.0)
+        dr.text(P(lx - 4, ly + 2), f"{k + 1} {label} ({clock_text(d.angle_deg)})", fill=col)
+    dr.text((10, 10), "Disc seen from the data side (recorded side towards you)", fill=(230, 230, 230))
+    dr.text((10, 30), f"{len(patches)} holograms: to view one, turn the disc until it is at 12 o'clock",
+            fill=(230, 230, 230))
     im.save(path)
 
 
@@ -115,6 +158,25 @@ def arcs_text(arcs):
         out.append(f"  - {label} {where};")
     out.append("  - when an arc enters the drawing you have left the viewing zone on that side.")
     return "\n".join(out) + "\n"
+
+
+def depth_text(near, far):
+    """The viewing key's sentence on where a patch target is (depths in mm, < 0: in front of the disc) and how to tell
+    it against the disc's own surface."""
+    if near >= 0:
+        return (f"Everything stands **behind** the disc, as\nbehind a window: the nearest point at {near:.0f} mm, the "
+                f"farthest at {far:.0f} mm.",
+                "against the disc's own surface (its edge, the hub, a speck of dust) the drawing follows your head: it "
+                "is behind the disc")
+    if far <= 0:
+        return (f"Everything stands **in front of** the disc, between you and it (a relief): from {it(-far)} to\n"
+                f"{it(-near)} mm towards you.",
+                "against the disc's own surface (its edge, the hub, a speck of dust) the drawing moves the opposite "
+                "way to your head: it is in front of the disc")
+    return (f"The target **straddles** the disc: from {it(-near)} mm in front of it (towards you) to {it(far)} mm\n"
+            f"behind it.",
+            "against the disc's own surface what is in front of the disc moves the opposite way to your head and what "
+            "is behind it follows your head")
 
 
 def write_key(eng, meta, path, iso_path):
@@ -175,7 +237,11 @@ def write_key(eng, meta, path, iso_path):
                       f"of the disc ({it(mk['depth_mm'], 0)} mm behind): it is a fully written area, easier to find than "
                       f"a line, and it does not move when you move your head. Look for it first.\n")
     lum = luminance_per_irradiance(d, eff)
-    blur_far, blur_near = (v * d.carrier_u * 20.0 / d.wavelength_nm for v in (far, near))
+    deep = max(abs(near), abs(far))                                  # the points farthest from the disc
+    shallow = 0.0 if near < 0 < far else min(abs(near), abs(far))    # and those nearest to it
+    blur_far, blur_near = (v * d.carrier_u * 20.0 / d.wavelength_nm for v in (deep, shallow))
+    white_far, white_near = (v * d.carrier_u * 250.0 / d.wavelength_nm for v in (deep, shallow))   # 430-680 nm
+    where, cue = depth_text(near, far)
     slack = 0.5 * (d.eyebox_mm - 65.0)
     lens_mm = 3.0 * d.lamp_distance_mm / (SPOT_M * 1e3)
     rows = "\n".join(f"| {name} | {it(irr)} | {it(lum * irr)} |" for name, irr in SOURCES)
@@ -204,6 +270,7 @@ def write_key(eng, meta, path, iso_path):
         disc = f"**blank {medium.label} {disc_txt}**"
         refuses = f"It refuses discs that are not blank or not {medium.label}."
         media_arg = by_hand = again = dimmer = ""
+    written_at = f" (it is written at {clock_text(d.angle_deg)})" if d.angle_deg % 360.0 else ""
     txt = f"""# Hologram on {medium.label}: burning and viewing
 
 Image: `{iso_name}` ({meta['sectors']} sectors, {it(meta['sectors'] * 2048 / 2**30, 2)} GiB, no file system).
@@ -211,9 +278,8 @@ SHA-256: `{meta.get('sha256', '')}`. Calibration: `{meta['geometry']['id']}`.
 
 ## What it contains
 
-{(lambda t: t[:1].upper() + t[1:])(meta.get('target_text', 'Wireframe'))}. The drawing covers {w:.0f} × {h:.0f} mm at 12 o'clock, from
-{cy + c['ycr'].min():.0f} to {cy + c['ycr'].max():.0f} mm from the centre of the disc. Everything stands **behind** the disc, as
-behind a window: the nearest point at {near:.0f} mm, the farthest at {far:.0f} mm.
+{(lambda t: t[:1].upper() + t[1:])(meta.get('target_text', 'Wireframe'))}. The drawing covers {w:.0f} × {h:.0f} mm at {clock_text(d.angle_deg)}, from
+{cy + c['ycr'].min():.0f} to {cy + c['ycr'].max():.0f} mm from the centre of the disc. {where}
 
 Binary-amplitude Fresnel hologram with horizontal parallax only, computed for λ = {d.wavelength_nm:.0f} nm.
 {how}
@@ -245,7 +311,7 @@ Binary-amplitude Fresnel hologram with horizontal parallax only, computed for λ
 ## How to view it
 
 - Dark room. Disc upright, preferably on a stand, **recorded side towards you**. Rotate it in its plane until
-  the hologram (a {w:.0f} mm zone that looks different, visible in normal light too) is **at the top, at 12 o'clock**.
+  the hologram (a {w:.0f} mm zone that looks different, visible in normal light too) is **at the top, at 12 o'clock**{written_at}.
 - Eyes at **{d.eye_distance_mm:.0f} mm**, in front of the hologram and at its height.
 - **Red point** source at **{d.lamp_angle_deg:.0f}° to your right** of the line of sight, at the same
   height, 0.5–1.5 m from the disc (design: {d.lamp_distance_mm:.0f} mm, that is {lx - cx:.0f} mm to the right and {lz:.0f} mm
@@ -254,6 +320,7 @@ Binary-amplitude Fresnel hologram with horizontal parallax only, computed for λ
   in the angle of the source moves it by {d.eye_distance_mm * math.radians(1.0):.0f} mm. The quickest way to
   find it: head and source still, **slowly rotate the disc about its vertical axis** by a few degrees.
 - Move your head left and right: {move}. Up and down the image does not change (no vertical parallax).
+- To tell where it stands, {cue}.
 {arcs_text(meta.get('filler_lines'))}- The specular reflection of the source leaves {d.lamp_angle_deg:.0f}° to your **left**: do not look into it.
 
 ### Source
@@ -262,9 +329,9 @@ Binary-amplitude Fresnel hologram with horizontal parallax only, computed for λ
 |---|---|
 | Diode laser 635–660 nm, 1–5 mW, made divergent with a lens of about {lens_mm:.0f} mm focal length (positive or negative) right after the collimator: a 3 mm beam covers 4–5 cm on the disc at {d.lamp_distance_mm / 10:.0f} cm | Sharp lines at all depths, with graininess (speckle). **First choice.** |
 | HeNe 633 nm expanded the same way | As above; the viewing zone moves by {abs(d.carrier_u * (d.wavelength_nm - 633.0) / d.wavelength_nm * d.eye_distance_mm):.0f} mm, the depth grows by {abs(d.wavelength_nm / 633.0 - 1.0) * 100:.0f} % |
-| **Bare** red power LED (620–660 nm, 1–3 W), with no lens or diffuser, at 40–60 cm | More light and little speckle; the far lines widen because of the 20 nm band: about {it(blur_far)} mm at the back, {it(blur_near)} mm at the front. The source must stay small: seen from the disc, each mm of emitter at 50 cm adds {it(far / 500.0, 2)} mm of blur at the back |
+| **Bare** red power LED (620–660 nm, 1–3 W), with no lens or diffuser, at 40–60 cm | More light and little speckle; the far lines widen because of the 20 nm band: about {it(blur_far)} mm for the points farthest from the disc, {it(blur_near)} mm for those nearest to it. The source must stay small: seen from the disc, each mm of emitter at 50 cm adds {it(deep / 500.0, 2)} mm of blur to the points farthest from the disc |
 | Several red LEDs in a **vertical** row | Averages the speckle without blurring (vertically the light is diffuse anyway) |
-| White LED, torch | No: each colour leaves at a different angle and {subject} {"turn" if cubes else "turns"} into a rainbow centimetres wide |
+| White LED, torch | Only near the disc: each colour leaves at a different angle, so every point smears sideways into a rainbow up to {it(white_far)} mm long for the points farthest from the disc and {it(white_near)} mm for those nearest to it (its bright core is about half as long), with the colours in opposite order behind the disc and in front of it; within 1–2 mm of the disc {subject} {"stay" if cubes else "stays"} fairly sharp. The two eyes do not get the same colours: the short ones leave the viewing zone first on the lamp's side (simulated: the eye 32 mm towards the lamp gets nothing below about 600 nm, the other eye every colour), and at some head positions the whole written area lights up in a blue or green band, in the simulation up to 15 times brighter than the lines, which then show dark. The red part of the image keeps the right depth |
 
 Expected brightness, an order-of-magnitude estimate.{dimmer} If {pct(eff)} % of the light goes into the image (to be
 measured: between {pct(0.2 * eff)} and {pct(2 * eff)} % depending on the contrast of the marks at {d.wavelength_nm:.0f} nm), a fully written area like the

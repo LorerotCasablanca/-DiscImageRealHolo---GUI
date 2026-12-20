@@ -12,7 +12,7 @@ Switch back to **Model texture** to restore the original maps, or **Solid colour
 
 ## 2. Change the model, not the camera
 
-- **Move:** left-drag the model. For exact placement, type **Centre X** (right), **Centre Y** (up) and **Depth** (behind the disc) in millimetres. Negative depth is in front.
+- **Move:** left-drag the model. Enter **Centre X** (right), **Centre Y** (up) and **Depth** (positive behind, negative in front) in mm. A whole-disc window preserves absolute depth. A **patch** fits the models together: **Depth** positions them relative to one another, **Depth placement** positions the group against the disc. Choose **Out of the disc (relief)** for a floating object.
 - **Change depth:** Shift + left-drag on the model. Check the result using **Side** or **Top**.
 - **Turn:** Ctrl + left-drag, or type **Yaw** (turn left/right), **Pitch** (tip up/down) or **Roll** (tilt sideways).
 - **Resize:** Shift + wheel in the view changes the selected model's **Size**. Size is the longest side of its box before rotation, not its distance from the eye.

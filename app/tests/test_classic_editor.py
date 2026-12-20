@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 from PIL import Image
 from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
-from PySide6.QtGui import QMouseEvent
+from PySide6.QtGui import QMouseEvent, QWheelEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialog, QSizePolicy
 
@@ -67,6 +67,34 @@ def layers(panel):
     return [panel.images.item(i).data(LAYER_PLACEMENT) for i in range(panel.images.count())]
 
 
+@pytest.mark.parametrize("collage", [False, True])
+def test_oversized_portrait_can_be_rendered(editor, tmp_path, collage):
+    panel = editor.panel
+    other = panel._files()[0]
+    portrait = tmp_path / "portrait.png"
+    Image.new("RGB", (40, 60), "red").save(portrait)
+    panel._clear_inputs()
+    panel._add_files([str(portrait), other] if collage else [str(portrait)])
+    panel._select_rows([0], 0)
+    panel._edit_selection(lambda p: replace(p, width_mm=120, height_mm=180))
+
+    assert panel.problems() == []
+    assert panel._classic_placement(58)["layers"][0]["width_mm"] == 120
+
+
+def test_mixed_accepts_picture_crossing_the_ring_edges(editor, monkeypatch):
+    panel = editor.tab.panels["mixed"]
+    geometry = SimpleNamespace(inner_mm=24, outer_mm=58, twist_deg_per_mm=0, usable_sectors=None)
+    monkeypatch.setattr(panel.ctx.picker, "geometry", lambda: geometry)
+    spec = editor.panel.picture_spec()
+    placement = Placement(0, 0, 140, 140 * 2 / 3).to_dict()
+    panel.pictures = [dict(spec, inputs=spec["inputs"][:1], placement=placement)]
+    panel.include.setChecked(False)
+    assert panel.problems() == []
+    placement["x_mm"] = 140
+    assert "no part lies inside" in panel.problems()[0]
+
+
 def test_undo_redo_follow_every_edit(editor):
     panel = editor.panel
     assert panel.images.count() == 3
@@ -81,6 +109,36 @@ def test_undo_redo_follow_every_edit(editor):
     assert layers(panel) == before
     panel._history(False)
     assert layers(panel)[0].x_mm == pytest.approx(before[0].x_mm + 5)
+
+
+def test_wheel_zooms_under_the_mouse_middle_drag_pans_and_the_zoom_survives_resizing(editor):
+    canvas, panel = editor.canvas, editor.panel
+    whole = canvas.transform().m11()
+    pos = at(canvas, 50, -30)                   # empty part of the disc
+    view = canvas.viewport()
+    wheel = QWheelEvent(QPointF(pos), QPointF(view.mapToGlobal(pos)), QPoint(), QPoint(0, 240), Qt.NoButton,
+                        Qt.NoModifier, Qt.NoScrollPhase, False)
+    QApplication.sendEvent(view, wheel)
+    assert canvas.zoom == pytest.approx(1.15 ** 2)
+    assert canvas.transform().m11() == pytest.approx(whole * 1.15 ** 2)
+    assert (at(canvas, 50, -30) - pos).manhattanLength() <= 2      # the point stays under the mouse
+    centre = canvas.mapToScene(view.rect().center())
+    for kind, p in ((QEvent.MouseButtonPress, pos), (QEvent.MouseMove, pos + QPoint(40, 0)),
+                    (QEvent.MouseButtonRelease, pos + QPoint(40, 0))):
+        buttons = Qt.NoButton if kind == QEvent.MouseButtonRelease else Qt.MiddleButton
+        QApplication.sendEvent(view, QMouseEvent(kind, QPointF(p), QPointF(view.mapToGlobal(p)), Qt.MiddleButton,
+                                                 buttons, Qt.NoModifier))
+    assert canvas.mapToScene(view.rect().center()).x() < centre.x() - 5
+    editor.window.resize(1300, 900)
+    editor.app.processEvents()
+    assert canvas.zoom == pytest.approx(1.15 ** 2)
+    zoomed = canvas.transform().m11()
+    canvas.fit_disc()
+    assert canvas.zoom == 1 and canvas.transform().m11() == pytest.approx(zoomed / 1.15 ** 2)
+    first = layers(panel)
+    panel._edit_selection(lambda p: replace(p, x_mm=p.x_mm + 5))
+    editor.window.undo_action.trigger()         # Edit > Undo reaches the Classic pictures
+    assert layers(panel) == first
 
 
 def test_ctrl_click_selects_and_shift_drag_keeps_a_rail(editor):

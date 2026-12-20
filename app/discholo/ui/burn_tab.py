@@ -5,18 +5,21 @@ import tempfile
 import time
 from pathlib import Path
 
-from PySide6.QtCore import Qt, Signal, Slot
+from PySide6.QtCore import Qt, QTimer, Signal, Slot
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QGroupBox,
                                QHBoxLayout, QLabel, QLineEdit, QMessageBox, QProgressBar, QPushButton, QSplitter,
                                QTabWidget, QVBoxLayout, QWidget)
 
 from .. import burner, hardware, jobs, paths
+from ..eta import Eta
 from ..tasks import WorkerTask, run_in_thread
 from .hardware_panel import DrivePanel
+from .steps import StepBar, draw_attention, step_states
 from .widgets import Checklist, DropArea, ImageView, LogView, StatusDot
 
 CONFIRM_WORD = "BURN"
+HARDWARE_CHECKS = ("Recorder", "Disc", "Disc capacity", "Disc code", "Calibration", "Write speed")
 
 
 def _rebuild_preview(sidecar):
@@ -82,6 +85,13 @@ class CombinedPreview(QWidget):
 class BurnTab(DropArea):
     burning_changed = Signal(bool)
 
+    STEP_TITLES = ("Job", "Drive and disc", "Verify", "Preflight", "Burn")
+    STEP_TIPS = ("Open a computed job: its .iso and .iso.json.",
+                 "A recorder with a blank disc of the right kind (and code) in it.",
+                 "Check that the image is the one that was computed (SHA-256).",
+                 "A dry run of the burner: nothing is written.",
+                 "Write the disc. Asks you to type BURN first.")
+
     def __init__(self, hw_model, store, parent=None):
         super().__init__((".iso", ".iso.json"), parent)
         self.hw = hw_model
@@ -98,7 +108,7 @@ class BurnTab(DropArea):
         self.dropped.connect(lambda ps: self.open_job(ps[0]))
 
         # left: the job
-        open_btn = QPushButton("Open job...")
+        open_btn = self.open_btn = QPushButton("Open job...")
         open_btn.setToolTip("Open a computed disc image (.iso) together with its description (.iso.json).")
         open_btn.clicked.connect(self.choose_job)
         self.job_status = StatusDot("No job loaded. Open a computed job or drop its .iso / .iso.json here.")
@@ -107,7 +117,7 @@ class BurnTab(DropArea):
         self.summary.setTextInteractionFlags(Qt.TextSelectableByMouse)
         self.summary.setAlignment(Qt.AlignTop)
         self.previews = QTabWidget()
-        job_box = QGroupBox("Job")
+        job_box = self.job_box = QGroupBox("1 \u00b7 Job")
         jl = QVBoxLayout(job_box)
         row = QHBoxLayout()
         row.addWidget(open_btn)
@@ -118,7 +128,8 @@ class BurnTab(DropArea):
         jl.addWidget(self.previews, 1)
 
         # right: drive, checks, actions
-        self.drive = DrivePanel(hw_model, media_hint=lambda: self.job.media if self.job else None)
+        self.drive = DrivePanel(hw_model, media_hint=lambda: self.job.media if self.job else None,
+                                title="2 \u00b7 Drive and disc")
         self.speed = QComboBox()
         self.speed.setToolTip("Write speeds the drive offers for this disc. Slower writing usually gives more even "
                               "marks; the calibrations bundled with this application were proven at 4x.")
@@ -142,12 +153,16 @@ class BurnTab(DropArea):
         self.progress.setRange(0, 1000)
         self.progress.setTextVisible(True)
         self.progress.setFormat("")
+        self.eta = Eta()
+        self._bar_text = ""
+        self.eta_timer = QTimer(self)
+        self.eta_timer.timeout.connect(self._show_bar_text)
         self.stage = QLabel()
         self.outcome = StatusDot("")
         self.outcome.setVisible(False)
         self.log = LogView()
 
-        act = QGroupBox("Checks and writing")
+        act = self.act_box = QGroupBox("3\u20135 \u00b7 Verify, preflight and burn")
         al = QVBoxLayout(act)
         form = QFormLayout()
         form.addRow("Write speed", self.speed)
@@ -180,7 +195,11 @@ class BurnTab(DropArea):
         main.addWidget(self.log)
         main.setStretchFactor(0, 4)
         main.setStretchFactor(1, 1)
+        self.burned_iso = None          # the image written last, while the job stays open
+        self.steps = StepBar(self.STEP_TITLES, self.STEP_TIPS)
+        self.steps.step_clicked.connect(self.go_to_step)
         lay = QVBoxLayout(self)
+        lay.addWidget(self.steps)
         lay.addWidget(main)
 
         hw_model.changed.connect(self._hardware_changed)
@@ -265,7 +284,7 @@ class BurnTab(DropArea):
         self.hash_cancel = False
         job = self.job
         self.stage.setText("Verifying the image checksum...")
-        self.progress.setValue(0)
+        self._start_bar()
         self.update_buttons()
 
         def work(progress):
@@ -284,14 +303,14 @@ class BurnTab(DropArea):
                 self.hashed = value
                 self.log.append(f"SHA-256 {value}")
             self.stage.setText("" if value is not None else "Verification cancelled.")
-            self.progress.setFormat("")
-            self.progress.setValue(0)
+            self._end_bar()
             self.update_checks()
             if self.job is not None and self.job is not job and self.hashed is None:
                 self.verify()
 
         def failed(msg, _tb):
             self.hashing = False
+            self._end_bar()
             self.stage.setText(f"The image could not be read: {msg}")
             self.update_checks()
 
@@ -300,9 +319,35 @@ class BurnTab(DropArea):
     def cancel_hash(self):
         self.hash_cancel = True
 
+    def _start_bar(self):
+        self.eta.reset()
+        self._bar_text = ""
+        self.progress.setRange(0, 1000)
+        self.progress.setValue(0)
+        self.progress.setFormat("")
+        self.eta_timer.start(1000)
+
+    def _end_bar(self, value=0, text=""):
+        """Stop the time estimate; value 1000 with a text such as 'Completed' shows a full bar."""
+        self.eta_timer.stop()
+        self._bar_text = ""
+        self.progress.setRange(0, 1000)
+        self.progress.setValue(value)
+        self.progress.setFormat(f"{text}  %p%" if text else "")
+
     def _progress(self, fraction, text):
-        self.progress.setValue(int(fraction * 1000) if fraction >= 0 else 0)
-        self.progress.setFormat(f"{text}  %p%" if text else "%p%")
+        if fraction >= 0:
+            self.progress.setRange(0, 1000)
+            self.progress.setValue(int(round(fraction * 1000)))
+            self.eta.update(fraction)
+        else:
+            self.progress.setRange(0, 0)
+        self._bar_text = text
+        self._show_bar_text()
+
+    def _show_bar_text(self):
+        left = self.eta.text() if self.eta_timer.isActive() else ""
+        self.progress.setFormat("  ".join(p for p in (self._bar_text, "%p%", "\u00b7 " + left if left else "") if p))
 
     # ---- checks --------------------------------------------------------------------------------------------
     def _hardware_changed(self):
@@ -365,6 +410,62 @@ class BurnTab(DropArea):
         self.cancel_btn.setEnabled((self.hashing or self.busy()) and not self.burning)
         self.cancel_btn.setToolTip("A write cannot be cancelled: stopping it ruins the disc." if self.burning else
                                    "Stop the verification or the preflight. Nothing has been written.")
+        self._refresh_steps(checks)
+
+    # ---- the step bar --------------------------------------------------------------------------------------
+    def flow(self, checks=None):
+        """(done flags of the five steps, the sentence that says what to do next)."""
+        job = self.job
+        checks = self.current_checks() if checks is None else checks
+        hw = [c for c in checks if c.name in HARDWARE_CHECKS]
+        file_blocks = [c for c in checks if c.name not in HARDWARE_CHECKS and c.level == jobs.BLOCK]
+        hw_block = next((c for c in hw if c.level == jobs.BLOCK), None)
+        drive_ok = job is not None and self.hw.report is not None and bool(hw) and hw_block is None
+        verified = any(c.name == "Image checksum" and c.level == jobs.OK for c in checks)
+        preflight = job is not None and self.preflight_ok_for == self._preflight_key()
+        burned = job is not None and self.burned_iso == str(job.iso)
+        done = [job is not None, drive_ok, verified, preflight, burned]
+        if self.burning:
+            hint = "Writing the disc: do not interrupt it, remove the disc or let the computer sleep."
+        elif self.busy():
+            hint = "Preflight running: nothing is written."
+        elif self.hashing:
+            hint = "Verifying the image checksum..."
+        elif self.hw.busy:
+            hint = "Inspecting the drives..."
+        elif job is None:
+            hint = ("Next: press Open job... (or drop the .iso here). A computation that has just finished opens "
+                    "from Computation with step 6 Burn.")
+        elif file_blocks:
+            hint = f"Problem with the job: {file_blocks[0].name}: {file_blocks[0].message}"
+        elif burned and not drive_ok:
+            done = [True] * len(done)       # the disc in the drive is the one just written
+            hint = ("Done: the disc is written. Look at it under the intended light. For another copy, insert a new "
+                    "blank disc and press F5.")
+        elif self.hw.report is None:
+            hint = ("Next: insert a blank disc and press F5 (Drive > Refresh drives), or Refresh under "
+                    "2 \u00b7 Drive and disc.")
+        elif hw_block is not None:
+            hint = f"Next: {hw_block.name}: {hw_block.message}"
+        elif not verified:
+            hint = "Next: press Verify image."
+        elif not preflight:
+            hint = "Next: press Preflight. It checks the drive, the disc and the speed without writing."
+        else:
+            hint = f"Next: press Burn... and type {CONFIRM_WORD} to confirm. Writing cannot be stopped once started."
+        return done, hint
+
+    def _refresh_steps(self, checks=None):
+        if hasattr(self, "steps"):
+            done, hint = self.flow(checks)
+            self.steps.set_states(step_states(done), hint)
+
+    def go_to_step(self, index):
+        """Outline where a step is done. Never starts any work."""
+        target = [self.open_btn, self.drive, self.verify_btn, self.preflight_btn, self.burn_btn][index]
+        if isinstance(target, QPushButton):
+            target.setFocus()
+        draw_attention(target)
 
     def cancel(self):
         if self.hashing:
@@ -400,8 +501,7 @@ class BurnTab(DropArea):
         self.burning = burn
         self.burning_changed.emit(burn)
         self.outcome.setVisible(False)
-        self.progress.setValue(0)
-        self.progress.setFormat("")
+        self._start_bar()
         self.stage.setText("Writing: do not remove the disc, disconnect the drive or turn off the computer."
                            if burn else "Preflight: inspecting the drive and hashing the image (nothing is written)...")
         key = self._preflight_key()
@@ -419,19 +519,29 @@ class BurnTab(DropArea):
                 return (-1, "Hashing the image")
             return None
         self.stage.setText(row.stage if row.action is not None else row.message.split("\t")[0])
-        if row.fraction is not None:
-            return (row.fraction, f"{row.stage}: {row.written:,} / {row.total:,} sectors")
-        return None
+        fraction = row.burn_fraction
+        if fraction is None:
+            return None
+        if row.action == 4:
+            return (fraction, f"Writing: {row.written:,} / {row.total:,} sectors")
+        if row.action is None:
+            return (fraction, "Completed")
+        return (fraction, row.stage)
 
     def _backend_done(self, status, message, burn, key):
         self.burning = False
         self.burning_changed.emit(False)
         self.task = None
         if status == "cancelled":
+            self._end_bar()
             self.stage.setText("Preflight cancelled. Nothing was written.")
             self.update_checks()
             return
         out = burner.outcome(self.log_dir, 0 if status == "done" else 1, burn)
+        if out.state in ("burned", "preflight-ok"):
+            self._end_bar(1000, "Completed" if burn else "Preflight passed")
+        else:
+            self._end_bar(self.progress.value() if self.progress.maximum() else 0, "Stopped at")
         level = {"preflight-ok": "ok", "burned": "ok", "preflight-failed": "block", "failed": "block"}.get(out.state,
                                                                                                          "warn")
         self.outcome.set(level, out.message, str(self.log_dir))
@@ -440,6 +550,8 @@ class BurnTab(DropArea):
         self.log.append(f"{out.state}: {out.message}")
         if not burn and out.state == "preflight-ok":
             self.preflight_ok_for = key
+        if burn and out.state == "burned" and self.job is not None:
+            self.burned_iso = str(self.job.iso)
         if burn:
             self.preflight_ok_for = None
             # the disc is no longer blank: look again

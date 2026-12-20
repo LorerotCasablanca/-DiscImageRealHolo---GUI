@@ -1,4 +1,4 @@
-"""Adapt one DDS picture to the GUI job/preview protocol. No hardware access."""
+"""Adapt DDS pictures to the GUI job/preview protocol. No hardware access."""
 import argparse
 from contextlib import ExitStack
 from datetime import datetime
@@ -10,7 +10,7 @@ import re
 import shutil
 import tempfile
 
-from PIL import Image
+from PIL import Image, ImageDraw
 
 
 EFFECTS = {"lenticular": {"stereo": (2, 2), "animation": (2, 255), "flip": (2, 2)},
@@ -50,38 +50,22 @@ def run(job, preview=False, validate=False):
         return _run(job, preview, validate, cleanup)
 
 
-def _run(job, preview, validate, cleanup):
-    from dvdgrating import project as pj
-    from dvdgrating.geometry import DiscPreset
-
+def picture_object(job, folder, name, temporary, cleanup):
     mode, effect = job["mode"], job["effect"]
-    if job["media"] != "dvd-r" or effect not in EFFECTS.get(mode, {}):
-        raise ValueError("This worker needs a supported DDS effect and a DVD-R calibration.")
-    geom = dict(job["geometry"])
-    if geom.pop("twist_deg_per_mm", 0) != 0:
-        raise ValueError("DDS cannot apply a radial twist correction. Select a compatible calibration.")
-    if geom.pop("usable_sectors", geom["total_sectors"]) < geom["total_sectors"]:
-        raise ValueError("This DDS engine writes the full disc; the profile limits usable sectors.")
-    cal = DiscPreset(**geom)
-    if not (0 < cal.inner_mm < cal.outer_mm <= 60 and cal.total_sectors > 0 and cal.total_sectors % 16 == 0):
-        raise ValueError("The DVD geometry must describe a recordable ring and complete ECC blocks.")
+    if effect not in EFFECTS.get(mode, {}):
+        raise ValueError(f"Unsupported DDS effect: {mode} / {effect}.")
     inputs = job["inputs"]
     lo, hi = EFFECTS[mode][effect]
     if not isinstance(inputs, list) or not lo <= len(inputs) <= hi:
         raise ValueError(f"{effect} needs {lo} to {hi} input images, in viewing order.")
-    name = job["name"]
-    if not re.fullmatch(r"[\w ()+.-]+", name) or name.endswith((".", " ")) or Path(name).is_reserved():
-        raise ValueError("Invalid job name.")
     pos, params = job["placement"], job["parameters"]
     cell = params["cell_mm"]
     if not (0.025 <= cell <= 0.25 and all(math.isfinite(pos[k]) for k in
             ("x_mm", "y_mm", "width_mm", "height_mm", "rotation_deg"))
-            and 0 < pos["width_mm"] <= 120 and 0 < pos["height_mm"] <= 120):
+            and pos["width_mm"] > 0 and pos["height_mm"] > 0):
         raise ValueError("Invalid cell size or picture placement.")
-    folder = Path(job["output_dir"]).resolve()
-    source_dir = None
     if "input_transforms" in job:
-        if preview or validate:
+        if temporary:
             source_dir = cleanup.enter_context(tempfile.TemporaryDirectory(prefix="discholo-frames-"))
         else:
             folder.mkdir(parents=True, exist_ok=True)
@@ -98,14 +82,46 @@ def _run(job, preview, validate, cleanup):
         obj["a"], obj["b"] = inputs
     else:
         obj["frames"] = inputs
-    project = pj.Project({"version": 1, "objects": [obj], "calibration": geom})
+    return obj
+
+
+def _run(job, preview, validate, cleanup):
+    from dvdgrating import project as pj
+    from dvdgrating.geometry import DiscPreset
+
+    if job["media"] != "dvd-r":
+        raise ValueError("This worker needs a DVD-R calibration.")
+    geom = dict(job["geometry"])
+    if geom.pop("twist_deg_per_mm", 0) != 0:
+        raise ValueError("DDS cannot apply a radial twist correction. Select a compatible calibration.")
+    if geom.pop("usable_sectors", geom["total_sectors"]) < geom["total_sectors"]:
+        raise ValueError("This DDS engine writes the full disc; the profile limits usable sectors.")
+    cal = DiscPreset(**geom)
+    if not (0 < cal.inner_mm < cal.outer_mm <= 60 and cal.total_sectors > 0 and cal.total_sectors % 16 == 0):
+        raise ValueError("The DVD geometry must describe a recordable ring and complete ECC blocks.")
+    name = job["name"]
+    if not re.fullmatch(r"[\w ()+.-]+", name) or name.endswith((".", " ")) or Path(name).is_reserved():
+        raise ValueError("Invalid job name.")
+    folder = Path(job["output_dir"]).resolve()
+    mixed = "pictures" in job
+    pictures = job["pictures"] if mixed else [job]
+    objects = [picture_object(item, folder, name, preview or validate or mixed, cleanup) for item in pictures]
+    project = pj.Project({"version": 1, "objects": objects, "calibration": geom})
     issues = pj.validate(project, cal, hints=False)
     if pj.errors(issues):
         raise ValueError("; ".join(i["message"] for i in pj.errors(issues)))
     for issue in issues:
         print(issue["message"], flush=True)
+    result = {}
+    if mixed:
+        places = [pj.Place(obj) for obj in objects]
+        for i, place in enumerate(places):
+            for j in range(i):
+                if place.overlaps(places[j]):
+                    raise ValueError(f"DDS pictures {j+1} and {i+1} overlap. Move or shrink one of them.")
+        result["boxes"] = [p.bounds() for p in places]
     if validate:
-        return {"issues": issues}
+        return {**result, "issues": issues}
     folder.mkdir(parents=True, exist_ok=True)
     iso = folder / (name + ".iso")
     sidecar = iso.with_suffix(".iso.json")
@@ -115,14 +131,28 @@ def _run(job, preview, validate, cleanup):
         raise ValueError("Not enough free disk space for the disc image.")
     previews = folder / (name + ".previews")
     previews.mkdir(exist_ok=True)
-    print("@progress 0.01 Simulating left and right eye views", flush=True)
-    eyes = pj.preview(project, 0, turn=params.get("turn_deg", 0), tilt=params.get("tilt_deg", 0), size=320)
-    left, right = (Image.fromarray(eyes[key]) for key in ("left", "right"))
-    pair = Image.new("RGB", (left.width + right.width, left.height))
-    pair.paste(left); pair.paste(right, (left.width, 0))
+    pairs = []
+    for i, item in enumerate(pictures):
+        fraction = (1 if preview else 0.05) * i / len(pictures)
+        print(f"@progress {fraction:.3f} Simulating picture {i+1} of {len(pictures)}", flush=True)
+        params = item["parameters"]
+        eyes = pj.preview(project, i, turn=params.get("turn_deg", 0), tilt=params.get("tilt_deg", 0), size=320,
+                          ring=(cal.inner_mm, cal.outer_mm))
+        left, right = (Image.fromarray(eyes[key]) for key in ("left", "right"))
+        top = 24 if mixed else 0
+        pair = Image.new("RGB", (left.width + right.width, top + left.height))
+        if mixed:
+            ImageDraw.Draw(pair).text((6, 5), f"{i+1}. {item['effect']} / {len(item['inputs'])} images - left | right")
+        pair.paste(left, (0, top)); pair.paste(right, (left.width, top))
+        pairs.append(pair)
     simulated = previews / "simulated.png"
-    pair.save(simulated)
-    result = {"previews": {"simulated": str(simulated)}}
+    sheet = Image.new("RGB", (max(p.width for p in pairs), sum(p.height for p in pairs)))
+    y = 0
+    for pair in pairs:
+        sheet.paste(pair, (0, y))
+        y += pair.height
+    sheet.save(simulated)
+    result["previews"] = {"simulated": str(simulated)}
     if preview:
         return result
 
@@ -138,15 +168,19 @@ def _run(job, preview, validate, cleanup):
         digest = exported["sha256"]
         if size != cal.total_sectors * 2048 or not re.fullmatch(r"[a-fA-F0-9]{64}", digest or ""):
             raise ValueError("The DDS export did not produce the expected full disc image and checksum.")
+        if mixed:
+            # Private intermediate for the mixed worker. Never publish a burnable sidecar for this image.
+            stage_iso.replace(iso)
+            return {**result, "iso": str(iso)}
         for key, suffix in (("layout", "_disc.png"), ("target", "_design.png")):
             path = previews / (key + ".png")
             (Path(temp) / (name + suffix)).replace(path)
             result["previews"][key] = str(path)
         metadata = {k: job[k] for k in ("geometry", "calibration", "media", "media_ids", "placement", "parameters")}
-        if source_dir is not None:
+        if "input_transforms" in job:
             metadata["input_transforms"] = job["input_transforms"]
-        metadata.update(app_job={"format": "discimagerealholo-job", "version": 1, "mode": mode,
-                                 "effect": effect, "name": name, "engine": "dds", "engine_version": "d17a172",
+        metadata.update(app_job={"format": "discimagerealholo-job", "version": 1, "mode": job["mode"],
+                                 "effect": job["effect"], "name": name, "engine": "dds", "engine_version": "d17a172",
                                  "created": datetime.now().astimezone().isoformat(timespec="seconds")},
                         sha256=digest, image_sectors=size // 2048, size_bytes=size,
                         previews={k: Path(v).relative_to(folder).as_posix() for k, v in result["previews"].items()})

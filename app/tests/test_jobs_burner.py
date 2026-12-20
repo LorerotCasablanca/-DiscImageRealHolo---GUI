@@ -63,8 +63,9 @@ def test_image_shorter_than_the_disc(tmp_path):
     assert any(c.name == "Image size" and c.level == "block" for c in jobs.check_job(jobs.load(iso), sha))
 
 
-def test_hardware_checks(tmp_path):
-    iso, _ = make_job(tmp_path)
+@pytest.mark.parametrize("mode", ["hologram", "mixed"])
+def test_hardware_checks(tmp_path, mode):
+    iso, _ = make_job(tmp_path, app_job={"format": jobs.FORMAT, "version": 1, "mode": mode})
     job = jobs.load(iso)
     job.geometry["total_sectors"] = 2297888
     rep = hardware.parse_report(drive_json())

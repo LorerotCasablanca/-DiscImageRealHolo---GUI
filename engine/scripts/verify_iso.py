@@ -2,7 +2,8 @@
 
     python scripts/verify_iso.py --iso out/cubes/cubes_hologram.iso
 
-ECC blocks sampled from the file (inside the hologram's patch, and a few outside) go through the chain of
+ECC blocks sampled from the file (inside the hologram's patch, and a few outside; for an image of several holograms,
+realholo.multi, inside any of them) go through the chain of
 dvdgrating.dvd_chain (ID, IED, EDC, scrambler, PO, PI) for the medium the image is made for (the first byte of the
 sector ID is the medium's: realholo.media) and the exact EFMPlus modulator with DSV control (dvdgrating.efmplus), as
 a burner does. In the part of every sync frame that the image decides (chain.controlled_bytes):
@@ -31,6 +32,7 @@ from dvdgrating.efmplus import encode_recording_frames                 # noqa: E
 from dvdgrating.geometry import preset_from_meta                       # noqa: E402
 from dvdgrating.holo.channel import CATEGORY_OF, FastEfm               # noqa: E402
 from realholo.chain import IsoReader, controlled_bytes, exact_recording_frames  # noqa: E402
+from realholo import multi                                            # noqa: E402
 from realholo.config import Design                                     # noqa: E402
 from realholo.engine import DARK_PLAN, Patch, dark_sector_q            # noqa: E402
 from realholo.media import medium_of                                   # noqa: E402
@@ -48,11 +50,24 @@ def main():
         meta = json.load(fh)
     preset = preset_from_meta(meta)
     medium = medium_of(meta)
-    cloud = dict(np.load(os.path.join(base, meta.get("cloud", "cloud.npz"))))
-    patch = Patch(Design.from_json(meta["design"]), preset, cloud, say=lambda *_: None)
+    protected = None
+    if meta.get("picture_boxes_mm"):
+        protected = multi.picture_frames(meta["picture_boxes_mm"], preset)
+        if multi.picture_digest(a.iso, protected) != meta["picture_sha256"]:
+            raise ValueError("Mixed DVD: the protected picture payloads do not match their original checksum.")
+        if not meta.get("patches"):
+            raise ValueError("Picture payloads verified. No hologram frames to check in this image.")
+    if meta.get("patches"):                                    # several holograms (realholo.multi): all their frames
+        frames = np.unique(np.concatenate([np.load(os.path.join(base, e["folder"], e.get("frame_numbers", "frames.npy")))
+                                           for e in meta["patches"]]))
+    else:
+        cloud = dict(np.load(os.path.join(base, meta.get("cloud", "cloud.npz"))))
+        frames = np.sort(Patch(Design.from_json(meta["design"]), preset, cloud, say=lambda *_: None).f)
+    if protected is not None and protected[frames].any():
+        raise ValueError("Hologram frames overlap the protected picture payloads.")
     reader = IsoReader(a.iso, preset.psn_offset, background_q=dark_sector_q())
     rng = np.random.default_rng(a.seed)
-    mine = np.unique(patch.f // 416)
+    mine = np.unique(frames // 416)
     inside = np.sort(rng.choice(mine, min(a.blocks, mine.size), replace=False))
     last = meta["sectors"] // 16 - 1
     between = np.setdiff1d(np.arange(int(mine[0]), int(mine[-1]) + 1), mine)
@@ -61,6 +76,8 @@ def main():
     efm = FastEfm(np)
     n = dict(blocks_in_patch=int(inside.size), blocks_outside=int(outside.size), hologram=0, hologram_po=0, dark=0,
              given_up=0, most_given_up_per_block=0, unsteered_po_outside=0, data_not_dark_outside=0, other_bits=0)
+    if protected is not None:
+        n.update(picture_sha256_verified=True, picture_data_frames=0)
     for blk in np.concatenate([inside, outside]):
         steered = blk in mine
         psn0 = int(blk) * 16 + preset.psn_offset
@@ -68,10 +85,14 @@ def main():
         levels, _ = encode_recording_frames(rec)
         x = levels.astype(np.int8).reshape(416, 1488) * 2 - 1
         fb = rec.reshape(416, 91)
-        in_patch = np.isin(int(blk) * 416 + np.arange(416), patch.f)
+        in_patch = np.isin(int(blk) * 416 + np.arange(416), frames[np.searchsorted(frames, int(blk) * 416):
+                                                                   np.searchsorted(frames, (int(blk) + 1) * 416)])
         given_up = 0
         for k in range(416):
             kind = k % 26
+            if protected is not None and kind < 24 and protected[int(blk) * 416 + k]:
+                n["picture_data_frames"] += 1
+                continue
             b0, b1 = controlled_bytes(kind)
             dark = np.array_equal(fb[k, b0:b1], DARK_PLAN[kind, b0:b1])
             if not dark and not in_patch[k]:

@@ -147,7 +147,10 @@ class Patch:
         self.thr = cp.asarray(TURN_THRESHOLD.astype(np.float32))
         self.dither = cp.asarray(CELL_DITHER.astype(np.float32).reshape(-1))
         self.s_full = 1.0
-        P = Pieces(preset, self.box, theta_ref=0.0, spiral=self.spiral)
+        # the frames are found in the patch's own frame (the disc turned by the patch's angle); their angles are
+        # kept in that frame too, so every engine works as at 12 o'clock. The frame numbers stay the disc's.
+        self.theta_ref = design.theta_ref
+        P = Pieces(preset, self.box, theta_ref=self.theta_ref, spiral=self.spiral)
         f, piece = P.frames()
         keep = f < preset.total_sectors * FRAMES_PER_SECTOR
         f, piece = f[keep], piece[keep]
@@ -156,7 +159,18 @@ class Patch:
         self.piece = piece
         self.turn = P.pieces[piece, 0].astype(np.int64)
         self.r, self.th = P.frame_starts(self.f)
+        self.th = self.th - self.theta_ref
         self.kind = (self.f % FRAMES_PER_SECTOR).astype(np.int64)
+        self.F = int(self.f.size)
+        self.clipped_frames = 0
+
+    def retain_frames(self, keep):
+        """Restrict a patch before pairing its wires/points, or when replaying it in the eye simulator."""
+        if not np.any(keep):
+            raise ValueError("No recording frames remain for this hologram.")
+        self.f, self.piece, self.turn = self.f[keep], self.piece[keep], self.turn[keep]
+        self.r, self.th, self.kind = self.r[keep], self.th[keep], self.kind[keep]
+        self.clipped_frames += self.F - self.f.size
         self.F = int(self.f.size)
 
     def u_range(self):

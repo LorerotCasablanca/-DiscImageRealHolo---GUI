@@ -55,11 +55,11 @@ def pupil_samples(design, lit_width_mm, window_width_mm, wavelength_nm=None, saf
 
 
 def render(engine, levels, eye_dx=(0.0,), focus=(None,), wavelengths=None, weights=None, nx=640, ybin_mm=0.05,
-           turn_stride=1, window=None, n_pupil=None, say=print, chunk=20000):
+           turn_stride=1, window=None, n_pupil=None, say=print, chunk=20000, progress=None):
     """{(eye_dx, focus): image (ny, nx)} summed over the source's spectral samples. focus None: the cloud's mean
     depth. turn_stride n > 1 keeps one turn in n, drawn at random (faster, fewer turns interfere per pixel). Not
     every n-th turn: the turns are dealt out to the wires in a fixed order of 32, and a regular subset would show
-    some wires only."""
+    some wires only. progress(done, total), if supplied, after every eye position and wavelength."""
     d = engine.design
     (xr, yr) = window or image_window(engine)
     lam = wavelengths or [d.wavelength_nm]
@@ -73,6 +73,7 @@ def render(engine, levels, eye_dx=(0.0,), focus=(None,), wavelengths=None, weigh
     wts = weights or [1.0 / len(lam)] * len(lam)
     mean_depth = float(np.mean(engine.cloud["d"]))
     out = {}
+    done, total = 0, len(eye_dx) * len(lam)
     for ex in eye_dx:
         acc = {}
         for lw, ww in zip(lam, wts):
@@ -82,6 +83,9 @@ def render(engine, levels, eye_dx=(0.0,), focus=(None,), wavelengths=None, weigh
                 img = sim.retina(U, xr, nx, fd, ex, lw) * ww
                 acc[fz] = acc.get(fz, 0) + img
             del U
+            done += 1
+            if progress is not None:
+                progress(done, total)
         for fz, img in acc.items():
             out[(ex, fz)] = img
         say(f"  eye {ex:+.0f} mm: {len(lam)} wavelength(s), {len(focus)} focus setting(s)")

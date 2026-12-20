@@ -1,5 +1,6 @@
 import json
 import sys
+from contextlib import ExitStack
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -13,6 +14,7 @@ from dvdgrating import dvd_chain
 from dvdgrating.geometry import DiscPreset, Spiral
 from classic.dis_classic.layout import PAYLOAD_CHANNEL_CENTRES
 from mixed_picture import MixedPicture
+from mixed_disc import MixedDisc, check_boxes
 from mixed_preview import rebuild
 from discholo.mixed_geometry import overlaps
 
@@ -48,6 +50,28 @@ def test_mixed_writer_preserves_reserved_bytes_and_uses_hologram_orientation(tmp
     assert np.all(sentinel.ravel()[inside] == 0x37)
     q = sentinel ^ dvd_chain.SCRAMBLER_MASKS[(p.psn_offset >> 4) & 15]
     assert np.all(q.ravel()[outside] == 0x92)
+
+
+def test_mixed_accepts_and_clips_an_oversized_photo(tmp_path):
+    preset = DiscPreset("tiny", 24, 58, 512)
+    photo = tmp_path / "red.png"
+    Image.new("RGB", (140, 140), "red").save(photo)
+    item = {"mode": "classic", "effect": "picture", "inputs": [str(photo)], "parameters": {"dither_strength": 0.0},
+            "placement": dict(width_mm=140, height_mm=140, rotation_deg=0, x_mm=0, y_mm=0)}
+    request = dict(calibration={"media": "dvd-r", "preset": {}}, pictures=[item],
+                   out=str(tmp_path), name="mix", preview=True)
+    layout = tmp_path / "layout.png"
+    Image.new("RGB", (260, 260), (18, 18, 22)).save(layout)
+    with ExitStack() as stack:
+        disc = MixedDisc(request, preset, stack, lambda *_: None)
+        assert disc.layer.protected.all()
+        disc.draw(layout, {})
+    with Image.open(layout) as image:
+        assert image.getpixel((130, 130)) == (18, 18, 22)
+        assert image.getpixel((200, 130)) == (255, 0, 0)
+        assert image.getpixel((250, 130)) == (18, 18, 22)
+    with pytest.raises(ValueError, match="does not intersect"):
+        check_boxes([(60, 70, -10, 10)], preset)
 
 
 def test_rebuild_uses_the_exported_front_view_and_clips_photos(tmp_path):

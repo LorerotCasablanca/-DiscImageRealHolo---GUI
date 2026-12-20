@@ -10,7 +10,7 @@ from . import hardware
 
 FORMAT = "discimagerealholo-job"
 VERSION = 1
-MODES = ("hologram", "classic", "lenticular", "color")
+MODES = ("hologram", "classic", "lenticular", "color", "mixed")
 SECTOR = 2048
 OK, WARN, BLOCK = "ok", "warn", "block"
 

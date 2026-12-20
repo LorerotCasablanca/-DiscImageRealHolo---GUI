@@ -7,7 +7,7 @@ skip = {"antigravity", "idlelib", "lib2to3", "tkinter", "turtle", "turtledemo", 
         "unittest", "venv", "this", "_tkinter", "distutils"}
 stdlib = sorted(m for m in sys.stdlib_module_names if not m.startswith("_") and m not in skip
                 and __import__("importlib").util.find_spec(m) is not None)
-qt = ["Core", "Gui", "Widgets", "OpenGL", "OpenGLWidgets", "Svg", "Test"]
+qt = ["Core", "Gui", "Widgets", "OpenGL", "OpenGLWidgets", "Svg", "Test", "Multimedia"]
 a = Analysis([str(root / "app" / "run_gui.py")], hiddenimports=stdlib + ["PySide6.Qt" + m for m in qt],
              excludes=["discholo", "numpy", "scipy", "PIL", "cupy", "OpenGL", "tkinter", "matplotlib",
                        "PySide6.QtWebEngineCore", "PySide6.QtWebEngineWidgets", "setuptools", "pytest", "IPython"],

@@ -26,6 +26,12 @@ ACTIONS = {0: "Validating the disc", 1: "Formatting the disc", 2: "Initializing 
 
 BURN_MEDIA = ("dvd-r", "cd-r")
 
+# A write's share of the whole burn, and where the bar stands in the steps after it: a 4x DVD-R spent 886 s writing
+# and 46 s closing and verifying the disc. IMAPI2 counts LastWrittenLba - StartLba, one sector short of the image.
+WRITE_SHARE = 0.95
+AFTER_WRITE = {5: 0.96, 7: 0.98, 6: 0.99}
+SUCCESS = "WRITE RETURNED SUCCESS"
+
 
 def script():
     return paths.engine_script("scripts", "burn_iso.ps1")
@@ -79,6 +85,18 @@ class ProgressRow:
         if self.action is not None:
             return ACTIONS.get(self.action, f"Action {self.action}")
         return self.message
+
+    @property
+    def burn_fraction(self):
+        """How far the whole burn is (0..1): writing fills WRITE_SHARE, closing and verifying the rest, and the
+        script's success line is 1. None for rows that say nothing about it."""
+        if self.action is None:
+            return 1.0 if self.message.startswith(SUCCESS) else None
+        if self.action == 4:
+            return WRITE_SHARE * min(1.0, self.fraction or 0.0)
+        if self.action in AFTER_WRITE:
+            return AFTER_WRITE[self.action]
+        return 0.0
 
 
 _ROW = re.compile(r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d\d:\d\d)\t([\d.]+)\t(.*)$")

@@ -214,11 +214,11 @@ def cloud_of(P_d, D, **extra):
 
 
 def place(P_cam, to_world, D, scale, depth_scale, near_mm):
-    """The SceneMap that puts the camera-frame points P_cam at this scale: nearest point near_mm behind the disc,
-    drawing (seen from the central eye) centred on the patch."""
+    """The SceneMap that puts the camera-frame points P_cam at this scale: nearest point near_mm behind the disc
+    (negative: in front; None: centre the depth range on the disc), drawing centred on the patch."""
     lo, hi = P_cam.min(0), P_cam.max(0)
     centre = 0.5 * (lo + hi)
-    oz = -near_mm - (centre[2] - lo[2]) * depth_scale * scale
+    oz = 0.0 if near_mm is None else -near_mm - (centre[2] - lo[2]) * depth_scale * scale
     offset = np.array([0.0, 0.0, oz])
     for _ in range(3):
         m = SceneMap(to_world, centre, scale, depth_scale, offset)
@@ -229,7 +229,7 @@ def place(P_cam, to_world, D, scale, depth_scale, near_mm):
 
 
 def fit_scene(design, preset, P_cam, to_world, near_mm=6.0, max_depth_mm=40.0, depth_scale=0.0, min_depth_scale=0.1,
-              size_mm=0.0, subsample=6000, seed=0):
+              size_mm=0.0, subsample=6000, seed=0, center_depth=False):
     """(SceneMap, y_centre): the largest placement of the probed points that fits the disc (see the module's text).
     depth_scale 0: auto; size_mm > 0: that width (the longest lateral side) instead of the largest."""
     D = design.eye_distance_mm
@@ -240,6 +240,9 @@ def fit_scene(design, preset, P_cam, to_world, near_mm=6.0, max_depth_mm=40.0, d
     room = max_depth_mm - near_mm
     if room <= 0:
         raise ValueError("max depth must be beyond the nearest point")
+    if center_depth and near_mm != -max_depth_mm:
+        raise ValueError("centred depth needs equal room in front of and behind the disc")
+    anchor = None if center_depth else near_mm
 
     def k_of(s):
         if depth_scale > 0:
@@ -247,10 +250,12 @@ def fit_scene(design, preset, P_cam, to_world, near_mm=6.0, max_depth_mm=40.0, d
         return float(np.clip(room / max(s * depth, 1e-12), min_depth_scale, 1.0))
 
     def make(s):
-        return cloud_of(place(P, to_world, D, s, k_of(s), near_mm).cam_to_design(P), D)
+        return cloud_of(place(P, to_world, D, s, k_of(s), anchor).cam_to_design(P), D)
 
     if size_mm > 0:
         s = size_mm / side
+        if near_mm < 0 and s * depth * k_of(s) > room + 1e-6:
+            raise ValueError("the scene is too deep for this placement: reduce Scene width or increase the depth range")
         ok = fits(design, preset, make(s))
         if not ok:
             raise ValueError(f"the scene does not fit the disc {size_mm} mm wide: give a smaller --outer, or 0 for the "
@@ -260,13 +265,15 @@ def fit_scene(design, preset, P_cam, to_world, near_mm=6.0, max_depth_mm=40.0, d
         k_min = depth_scale if depth_scale > 0 else min_depth_scale
         hi = min(room / max(k_min * depth, 1e-12), 120.0 / side)
         s, yc = fit_scale(design, preset, make, min(0.5 / side, 0.5 * hi), hi)
-    return place(P_cam, to_world, D, s, k_of(s), near_mm), yc
+    return place(P_cam, to_world, D, s, k_of(s), anchor), yc
 
 
-def candidates(scene, m, design, P_probe_d, eyes_x, spp=4, max_delta=8, d_max=None, margin_mm=0.3, seed=1):
+def candidates(scene, m, design, P_probe_d, eyes_x, spp=4, max_delta=8, d_max=None, margin_mm=0.3, seed=1,
+               d_front=None):
     """Candidate points (design frame) seen through a grid on the disc from each sampling eye, and the index of the
     eye that found each. Virtual points of the same ray within 0.5 mm in depth are one point (glass can send a
-    ray's paths to a reflection or through)."""
+    ray's paths to a reflection or through). d_front None: only points at least design.d_min_mm behind the disc are
+    kept; else points up to d_front in front of it as well (a relief: the ray meets them before the disc)."""
     D = design.eye_distance_mm
     dp, xcp, ycp = drawing(P_probe_d, D)
     y0, y1 = ycp.min() - margin_mm, ycp.max() + margin_mm
@@ -298,7 +305,8 @@ def candidates(scene, m, design, P_probe_d, eyes_x, spp=4, max_delta=8, d_max=No
         P = np.concatenate(found_pts)
         rid = np.concatenate(ray_id)
         d, xcr, ycr = drawing(P, D)
-        keep = (d >= design.d_min_mm) & (d <= d_max) & (xcr >= xc0) & (xcr <= xc1) & (ycr >= y0) & (ycr <= y1)
+        d_lo = design.d_min_mm if d_front is None else -d_front
+        keep = (d >= d_lo) & (d <= d_max) & (xcr >= xc0) & (xcr <= xc1) & (ycr >= y0) & (ycr <= y1)
         P, rid, d = P[keep], rid[keep], d[keep]
         key = rid * 1_000_000 + np.round(d / 0.5).astype(np.int64)
         uniq, inv = np.unique(key, return_inverse=True)
@@ -310,8 +318,9 @@ def candidates(scene, m, design, P_probe_d, eyes_x, spp=4, max_delta=8, d_max=No
 
 
 def evaluate(scene, m, design, P_d, eyes_x, spp=16, n_amp=1, max_bounces=6, max_delta=8, channel="r", seed=2,
-             say=print):
-    """(L, V) (N, K): radiance of every point towards every eye and the share of its paths that see it."""
+             say=print, progress=None):
+    """(L, V) (N, K): radiance of every point towards every eye and the share of its paths that see it.
+    progress(done, K), if supplied, is called after every eye position."""
     D = design.eye_distance_mm
     ch = CHANNELS[channel]
     integrator = mi.load_dict({"type": "path", "max_depth": int(max_bounces), "hide_emitters": True})
@@ -322,7 +331,7 @@ def evaluate(scene, m, design, P_d, eyes_x, spp=16, n_amp=1, max_bounces=6, max_
     P_w = m.design_to_world(P_d)
     d = -P_d[:, 2]
     tol_lat = 0.75 * design.spacing_mm * (D + d) / D
-    tol_along = np.maximum(0.5, 0.03 * d)
+    tol_along = np.maximum(0.5, 0.03 * np.abs(d))
     per = max(1, LANES // spp)
     t0 = time.time()
     for k, xe in enumerate(eyes_x):
@@ -353,14 +362,16 @@ def evaluate(scene, m, design, P_d, eyes_x, spp=16, n_amp=1, max_bounces=6, max_
             del found, opl, beta, si, wo, pdf, amp, sampler
         if k == 0 or (k + 1) % max(1, K // 4) == 0 or k + 1 == K:
             say(f"  eye {k + 1}/{K} ({xe:+.1f} mm): {time.time() - t0:.0f} s")
+        if progress is not None:
+            progress(k + 1, K)
     dr.flush_malloc_cache()
     return L, V
 
 
 @dataclasses.dataclass
 class SceneOptions:
-    near_mm: float = 6.0
-    max_depth_mm: float = 40.0
+    near_mm: float = 6.0              # patch: the nearest point behind the disc (< 0: in front of it, a relief)
+    max_depth_mm: float = 40.0        # patch: the farthest point behind the disc (< 0: in front of it)
     max_front_mm: float = 100.0       # whole-disc windows: points up to this far in front of the disc are kept
     depth_scale: float = 0.0          # 0: auto (see fit_scene)
     min_depth_scale: float = 0.1
@@ -376,6 +387,7 @@ class SceneOptions:
     probe: int = 320
     clip_percentile: float = 99.5
     seed: int = 1
+    center_depth: bool = False       # patch: centre the probed depth range on the disc, even after shrinking
 
 
 def sampling_order(K, n):
@@ -409,19 +421,26 @@ def trace_scene(path, design, preset, opt=None, say=print):
     eyes = np.linspace(design.eyebox_rel[0], design.eyebox_rel[1], K)
     order = sampling_order(K, opt.sample_eyes)
     m, yc = fit_scene(design, preset, P_cam, to_world, opt.near_mm, opt.max_depth_mm, opt.depth_scale,
-                      opt.min_depth_scale, opt.size_mm, seed=opt.seed)
+                      opt.min_depth_scale, opt.size_mm, seed=opt.seed, center_depth=opt.center_depth)
+    relief = opt.near_mm < design.d_min_mm
     for attempt in range(8):
         dsg = dataclasses.replace(design, center_mm=(0.0, yc))
         P_probe = m.cam_to_design(P_cam)
         t1 = time.time()
+        d_front = max(0.0, float(P_probe[:, 2].max())) + 2.0 if relief else None
+        d_max = max(opt.max_depth_mm, float(-P_probe[:, 2].max())) + 2.0
+        if opt.max_depth_mm < 0:
+            d_max = min(d_max, opt.max_depth_mm + 1e-4)
         cand, src = candidates(scene, m, dsg, P_probe, eyes[order], opt.candidate_spp, opt.max_delta,
-                               d_max=max(opt.max_depth_mm, float(-P_probe[:, 2].max())) + 2.0, seed=opt.seed)
-        ok = fits(dsg, preset, cloud_of(cand, D))
+                               d_max=d_max, seed=opt.seed, d_front=d_front)
+        if not len(cand):
+            raise ValueError("no surface visible in this depth range: check the scene and depth placement")
+        ok = fits(dsg, preset, cloud_of(off_plane(cand, design.d_min_mm) if relief else cand, D))
         if ok:
             yc = round(0.5 * (ok[0] + ok[-1]), 2)
             break
         # what the eyes see from the sides reaches beyond what the camera saw: a little smaller
-        m = place(P_cam, to_world, D, 0.95 * m.scale, m.depth_scale, opt.near_mm)
+        m = place(P_cam, to_world, D, 0.95 * m.scale, m.depth_scale, None if opt.center_depth else opt.near_mm)
         say(f"  the candidates from the eyebox's edges do not fit: scale x0.95 ({m.scale:.4g} mm per unit)")
     else:
         raise ValueError("the scene does not fit the disc: try a smaller --eyebox or --max-depth")
@@ -444,7 +463,8 @@ def trace_scene(path, design, preset, opt=None, say=print):
     clip = float(np.percentile(lmax[lit], opt.clip_percentile)) if lit.any() else 1.0
     keep = ~dup & (lmax > 1e-3 * clip)
     Lk = np.minimum(L[keep], clip).astype(np.float32)
-    cloud = cloud_of(cand[keep], D, L=Lk, eyes=eyes.astype(np.float32))
+    kept = off_plane(cand[keep], design.d_min_mm) if relief else cand[keep]
+    cloud = cloud_of(kept, D, L=Lk, eyes=eyes.astype(np.float32))
     info = {"scene": os.path.abspath(str(path)), "variant": VARIANT, "mitsuba": mi.__version__, "map": m.to_json(),
             "eyes_mm": eyes.round(3).tolist(), "sampling_eyes_mm": eyes[order].round(3).tolist(),
             "eye_world": [m.design_to_world(np.array([[x, 0.0, D]]))[0].round(9).tolist() for x in eyes[order]],

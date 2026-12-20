@@ -4,6 +4,11 @@ Canvas coordinates (mm, dvdgrating conventions): the disc seen from its data sid
 right, Y up, Z towards the viewer. The patch sits at 12 o'clock, where the track runs along +X, so the
 controllable direction of the diffraction (u = (l + e) . t) is horizontal and the lamp goes to the right of the
 line of sight. The design frame used for the target is the canvas shifted to the patch centre.
+
+A patch may also be written elsewhere on the disc (angle_deg, clockwise from 12 o'clock): it is designed exactly as
+at 12 o'clock, in the canvas turned by that angle (the patch's own frame), and seen by turning the disc until the
+patch is at 12 o'clock. Every coordinate of the design (center_mm, the lamp, the eyes, the engines' boxes) is in
+the patch's own frame; to_disc() gives the disc's.
 """
 import json
 import math
@@ -24,8 +29,20 @@ class Design:
     d_min_mm: float = 0.4             # points closer to the disc plane are pushed to +-d_min (too short fringes)
     rho_ref_mm: float = 5.0           # reference distance of the 1/sqrt(rho) amplitude of a 2-D cylindrical wave
     pupil_mm: float = 4.0             # eye pupil (simulation only)
+    angle_deg: float = 0.0            # where the patch is on the disc: degrees clockwise from 12 o'clock
 
     # ------------------------------------------------------------ derived
+    @property
+    def theta_ref(self):
+        """The spiral angle (rad) of the patch's 12 o'clock: local angle = spiral angle - theta_ref."""
+        return math.radians(self.angle_deg)
+
+    def to_disc(self, x, y):
+        """Disc (canvas) coordinates of points (x, y) given in the patch's own frame (numbers or numpy arrays)."""
+        a = math.radians(self.angle_deg)
+        c, s = math.cos(a), math.sin(a)
+        return x * c + y * s, -x * s + y * c
+
     @property
     def wavelength_mm(self):
         return self.wavelength_nm * 1e-6
@@ -72,6 +89,13 @@ class Design:
     def save(self, path):
         with open(path, "w", encoding="utf-8") as f:
             json.dump(self.to_json(), f, indent=2)
+
+
+def clock(angle_deg):
+    """A position on the disc as on a clock face: 0 -> '12:00', 90 -> '3:00', 45 -> '1:30', 100 -> '3:20'."""
+    minutes = int(round((float(angle_deg) % 360.0) * 2.0)) % 720             # 30 degrees per hour, 0.5 per minute
+    h, m = divmod(minutes, 60)
+    return f"{h or 12}:{m:02d}"
 
 
 def tangential_u(X, Y, eye, lamp):

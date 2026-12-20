@@ -135,7 +135,7 @@ def _figures(I, T):
 
 def optimize(eng, w, phi, targets, amp_iters=4, amp_lr=0.5, amp_clip=0.7, complex_iters=0, intensity_iters=6,
              group=10000, alpha=1.0, lr=0.05, w_eff=0.0, z_init=0.2, temperature=1.0, gamma=1.0, brightness=1.0,
-             chunk=20000, s_percentile=99.0, say=print, stopper=None):
+             chunk=20000, s_percentile=99.0, say=print, stopper=None, progress=None):
     """Bytes (F, 91) of every frame of an Engine (or SceneEngine) and the history, by the binary SGD of the module's
     text. w: (N,) cupy amplitude weights of the points, phi: (n_pairs,) cupy pistons (the random phases, like the
     GRF of the DMD), targets: (N,) the power each point should get (any scale).
@@ -261,6 +261,8 @@ def optimize(eng, w, phi, targets, amp_iters=4, amp_lr=0.5, amp_clip=0.7, comple
     groups = []
     t1 = time.time()
     next_report = 0.1
+    if progress is not None:
+        progress(0, len(starts))
     for gi, a in enumerate(starts):
         b = min(eng.F, a + group)
         G = b - a
@@ -333,6 +335,8 @@ def optimize(eng, w, phi, targets, amp_iters=4, amp_lr=0.5, amp_clip=0.7, comple
             del t_c, t_energy, lit_frame
         cp.get_default_memory_pool().free_all_blocks()
         done = (gi + 1) / len(starts)
+        if progress is not None:
+            progress(gi + 1, len(starts))
         if done >= next_report or gi + 1 == len(starts):
             el = time.time() - t1
             say(f"  SGD {gi + 1}/{len(starts)} groups, {el:.0f} s (about {el / done - el:.0f} s to go); loss of the last "

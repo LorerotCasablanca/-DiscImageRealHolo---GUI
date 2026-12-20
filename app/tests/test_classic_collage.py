@@ -28,6 +28,21 @@ def test_missing_layer_is_not_silently_discarded():
         collage_layers({"layers": [{"width_mm": 20}]}, 2)
 
 
+def test_oversized_layer_is_cropped_without_rescaling(tmp_path):
+    src = tmp_path / "wide.png"
+    image = Image.new("RGBA", (160, 80), (255, 0, 0, 255))
+    image.paste((0, 0, 255, 255), (80, 0, 160, 80))
+    image.save(src)
+    requested = {"width_mm": 160, "x_mm": 45, "y_mm": 0, "rotation_deg": 0}
+    layers = collage_layers({"layers": [requested]}, 1)
+    rgba = compose_collage([src], layers, 50, 100)
+
+    assert rgba.shape == (100, 100, 4)
+    assert rgba[50, 5, 3] == 0
+    assert tuple(rgba[50, 20]) == (255, 0, 0, 255)
+    assert tuple(rgba[50, 99]) == (0, 0, 255, 255)
+
+
 def test_flipped_layers_are_mirrored_in_the_render(tmp_path):
     src = tmp_path / "two_tone.png"
     image = Image.new("RGBA", (20, 10), (255, 0, 0, 255))

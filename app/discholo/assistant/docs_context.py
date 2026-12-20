@@ -17,11 +17,15 @@ CONTEXT_TOKENS = 10240
 
 # (page, keywords that start a word in the question). Italian and English stems; accents are removed first.
 TOPICS = (
+    ("docs/tutorials/mixed.md", ("mixed", "misto", "mista", "mescolar", "combin", "stesso disco", "stesso dvd")),
     ("docs/JOB_FORMAT.md", ("job", "sidecar", "json", "format", "hash", "sha", "portab", "sposta", "move", "worker",
                             "iso", "lavor", "ricalcol", "recomput")),
-    ("docs/tutorials/hologram.md", ("hologram", "ologramm", "olograf", "wire", "cube", "cubo", "cubi")),
+    ("docs/tutorials/hologram.md", ("hologram", "ologramm", "olograf", "wire", "cube", "cubo", "cubi",
+                                    "relief", "riliev", "sporgen", "depth placement")),
     ("docs/tutorials/classic.md", ("classic", "classico", "collage", "photo", "foto", "dither", "picture", "immagin")),
     ("docs/tutorials/lenticular.md", ("lenticul", "lenticol", "stereo", "flip", "sequence", "sequenza")),
+    ("docs/tutorials/multiview.md", ("multi-view", "multiview", "multi view", "multivist", "multi-vist",
+                                     "make views", "video", "gif", "parallax", "parallass", "fotogramm", "turntable")),
     ("docs/tutorials/color.md", ("color", "colour", "colore", "colori", "cell size", "cella")),
     ("docs/tutorials/3d-models.md", ("3d", "model", "modell", "mesh", "scene", "scena", "obj", "glb", "texture",
                                      "textur", "editor")),

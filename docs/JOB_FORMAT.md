@@ -25,7 +25,7 @@ A cancelled or killed worker therefore never leaves a sidecar next to a partial 
   "app_job": {
     "format": "discimagerealholo-job",  // fixed
     "version": 1,                        // this document
-    "mode": "hologram",                  // hologram | classic | lenticular | color
+    "mode": "hologram",                  // hologram | classic | lenticular | color | mixed
     "effect": "window",                  // mode-specific sub-type, e.g. stereo, bw_animation, color_flip, patch, window
     "engine": "realholo",                // realholo | dds | classic
     "engine_version": "...",             // free text (commit, version)
@@ -70,7 +70,7 @@ Field rules:
   `wgs`, `sgd` or `mpgs` (the experimental multi-plane Gerchberg-Saxton); an `mpgs` sidecar also has `multiplane`
   (`layers`, `depth_mm` of every layer, `points` per layer, sweep `order`), and its `gs_history` records carry the
   per-layer figures (`layers`, `cv_layers`, `next_layer`).
-- A mixed DVD-R is still a `hologram` / `patch` job. `parameters.classic_mix` holds `priority` and an ordered
+- The scene editor's Classic background with one hologram is a `hologram` / `patch` job. `parameters.classic_mix` holds `priority` and an ordered
   `photos` list (`file`, `x_mm`, `y_mm`, `width_mm`, `height_mm`, `rotation_deg`; last photo on top).
   `reserved_box_mm` is `[x_min, x_max, y_min, y_max]` in the same disc coordinates. Photo textures are sampled
   on the **hologram's** spiral outside that box, before inserting the hologram frames and solving PO parity.
@@ -79,6 +79,28 @@ Field rules:
 - Mixed exports can include `previews.preview`, a combined geometric view in `<name>.previews/preview.png`.
   This optional PNG can travel with the ISO and sidecar without the sources. Older jobs can rebuild the view
   from the exported `previews.layout` and the original photo files without changing the ISO or sidecar.
+- A patch hologram written away from 12 o'clock has `design.angle_deg` (degrees clockwise from 12 o'clock).
+  Its `design.center_mm` and `box_canvas_mm` stay in the patch's own frame, as if it were at 12 o'clock. Turn
+  them clockwise by `angle_deg` for disc coordinates; `placement` carries `angle_deg` and `clock`, too.
+- **Several holograms on one disc** are still one `hologram` / `patch` job with one ISO and SHA-256. The sidecar
+  has `target_kind: "multi"` and a `patches` list, one entry per hologram in writing order. Each entry has
+  `label`, `angle_deg`, `clock` (for example `"4:30"`), `folder`, `design`, `box_canvas_mm` (its own frame),
+  `patch_lba`, `frames` and that hologram's engine fields. `folder` is relative to the sidecar's folder:
+  `<name>.holograms/NN` holds that hologram's `patch.json` and reports. The top-level `patch_lba` spans every
+  patch, and `frames`, `points` and `pairs` are totals. `placement.holograms` and `parameters.holograms` hold
+  the panel's settings for each hologram. `parameters.hologram_priority` defaults to `false` (reject overlap).
+  When `true`, the first patch claiming a sync frame keeps it; subsequent patches exclude it before pairing
+  points or wires with frames. Each patch's `frames` counts retained frames and `clipped_frames` counts
+  those lost to earlier patches. The saved `frames.npy` arrays are disjoint. Keep them with `patch.json`:
+  the simulator uses the retained frame numbers for clipped patches.
+- **Mixed** jobs (`app_job.mode: "mixed"`) have a full DVD-R image. The patch worker request adds `pictures`
+  (each picture's mode, effect, ordered inputs, optional input transforms, placement and parameters) to an
+  optional `patches` list. DDS prepares its objects together in a separate process. Classic photos share
+  a tone profile. `placement.pictures`, `parameters.pictures` and `picture_boxes_mm` follow input order.
+  The writer reserves whole frames around these boxes, including a guard margin; neither patches nor parity
+  adjustments can use these data frames. `picture_sha256` covers their payload bytes in disc order before
+  inserting patches and is checked after steering. `sha256` covers the final ISO. Only this last image has
+  a burnable sidecar. `previews.layout` is geometric; `previews.simulated` shows the DDS eyes only.
 
 **Legacy files.** Sidecars written by the command-line hologram engine before this format have no `app_job`. A sidecar
 whose `kind` starts with `realholo` is read as `mode = hologram`, `engine = realholo`; a missing `media` means `dvd-r`;
@@ -125,12 +147,27 @@ worker documents its parameter ranges via `--describe`; DDS also supports `--des
 DDS placement uses `x_mm`, `y_mm`, `width_mm`, `height_mm`, `rotation_deg`; parameters include `cell_mm`,
 `turn_deg` and `tilt_deg` (last two are preview-only). It rejects profiles requiring radial twist or a shortened
 recordable area rather than silently ignoring them. Classic placement uses `fit`, `scale`, offsets and rotation.
-For a Classic collage, `placement.layers` replaces the single-picture transform. It contains one entry per
+In Classic, Lenticular, Color and Mixed, pictures can extend past the writable ring without being resized.
+Only the visible portion within the ring is written. Mixed still checks for conflicting recording areas.
+For Classic, `placement.layers` is used for collages and can also replace the transform for a single picture. It contains one entry per
 `inputs` path, in the same order (last on top). Each entry provides `x_mm`, `y_mm`, `width_mm` and
 `rotation_deg`; height follows the original aspect ratio. An entry may also set the booleans `flip_h` and
 `flip_v` (default false) to mirror the picture about its own axes before it is rotated. The worker composites the first frame of each
-source with transparency in disc coordinates before DVD or CD encoding. The sidecar retains the order
-and placements; burning the ISO does not need the original pictures. Single-picture requests are unchanged.
+source with transparency in disc coordinates before DVD or CD encoding. A layer may extend beyond the disc:
+only the part inside the written annulus is recorded, without changing the placement or scale. The sidecar
+retains the order and placements; burning the ISO does not need the original pictures.
+
+The hologram panel's request for `engine/scripts/holo_job.py --request <file>` carries `engine`, `out`, `name`,
+`preview`, `passes`, `calibration`, the engine's `args`, `app_job`, `placement` and `parameters`. For several
+holograms on one disc it has `engine: "patch"` and a `patches` list instead of `args`. Each entry holds `id`,
+`label`, `angle_deg`, `args` (that hologram's engine options) and `passes`. The worker computes every patch into
+`<out>/<name>.holograms/NN` and then writes one ISO. With `preview: true` it only builds them, and its result has
+`patches` (each with `box_canvas_mm`, `fitted`, `design` and `in_band`) and `overlaps`, a list of messages.
+Each patch reports `frame_count` before clipping and `shared`, a map from earlier 1-based row numbers
+(JSON string keys) to conflicting frame counts. A frame shared by three or more rows is counted against
+its first owner only. In priority mode, `covered: true` means no frames or no visible target pairs would
+remain; the preview reports it but computation rejects it. The GUI checks an unverified multi-patch layout
+with a preview request before starting optimisation.
 
 A Classic CD-R sidecar must also declare `"cd_format": "mode1-2048"`. For CD only, alignment is **one
 2048-byte data sector**, not a 16-sector DVD ECC block. CD geometry includes `linear_velocity_mm_s` and an

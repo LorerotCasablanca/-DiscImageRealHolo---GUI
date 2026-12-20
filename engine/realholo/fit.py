@@ -18,7 +18,8 @@ from .engine import band_limits, ring_clearance, u_range
 
 def cubes_lineset(edge_mm, inner_ratio, yaw_deg, pitch_deg, near_mm):
     """Two concentric cubes with the same orientation, the nearest corner of the outer one near_mm behind the disc
-    (so every wire lies behind it, where a footprint is long enough to carry it)."""
+    (so every wire lies behind it, where a footprint is long enough to carry it); near_mm < 0: that far in front of
+    the disc (a relief, the cubes come out of it)."""
     depth = near_mm + 0.5 * target.depth_extent(yaw_deg, pitch_deg) * edge_mm
     c = (0.0, 0.0, -depth)
     sets = [target.cube_lineset(edge_mm, c, yaw_deg, pitch_deg)]
@@ -28,10 +29,17 @@ def cubes_lineset(edge_mm, inner_ratio, yaw_deg, pitch_deg, near_mm):
 
 
 def fit_cubes(design, preset, inner_ratio=0.45, yaw_deg=35.0, pitch_deg=25.0, near_mm=6.0, inside_mm=0.5,
-              outside_mm=1.0, edge_range=(3.0, 45.0), y_range=(28.0, 52.0), tol=0.02):
+              outside_mm=1.0, edge_range=(3.0, 45.0), y_range=(28.0, 52.0), tol=0.02, far_mm=None):
     """The largest outer edge (mm) whose footprints stay inside_mm from the innermost and outside_mm from the
-    outermost track, and the distance of the patch centre from the hub that allows it: (edge, y_centre)."""
+    outermost track, and the distance of the patch centre from the hub that allows it: (edge, y_centre).
+    far_mm: the farthest corner no deeper than this (e.g. -d_min: the cubes wholly in front of the disc)."""
     ys = np.arange(y_range[0], y_range[1] + 1e-9, 0.1)
+    if far_mm is not None:
+        cap = (far_mm - near_mm) / target.depth_extent(yaw_deg, pitch_deg)
+        if cap < edge_range[0]:
+            raise ValueError(f"cubes from {-near_mm:g} mm in front of the disc to {-far_mm:g} mm in front are at most "
+                             f"{max(cap, 0):.1f} mm wide: bring the nearest corner farther out")
+        edge_range = (edge_range[0], min(edge_range[1], cap))
 
     def room(edge):
         pts, lines = cubes_lineset(edge, inner_ratio, yaw_deg, pitch_deg, near_mm)
@@ -120,7 +128,8 @@ def load_lineset(path):
 
 def place_lineset(points, size_mm, yaw_deg=0.0, pitch_deg=0.0, near_mm=6.0):
     """The line set turned by yaw and pitch about its centre, scaled so that the longest side of its bounding box is
-    size_mm, with its nearest point near_mm behind the disc and its centre on the line of sight."""
+    size_mm, with its nearest point near_mm behind the disc (< 0: in front of it) and its centre on the line of
+    sight."""
     p = np.asarray(points, dtype=np.float64)
     p = p - 0.5 * (p.min(0) + p.max(0))
     p = p @ target.rotation(yaw_deg, pitch_deg).T
@@ -132,12 +141,19 @@ def place_lineset(points, size_mm, yaw_deg=0.0, pitch_deg=0.0, near_mm=6.0):
     return p
 
 
-def fit_lineset(design, preset, points, lines, yaw_deg=0.0, pitch_deg=0.0, near_mm=6.0, size_range=(2.0, 60.0)):
+def fit_lineset(design, preset, points, lines, yaw_deg=0.0, pitch_deg=0.0, near_mm=6.0, size_range=(2.0, 60.0),
+                far_mm=None):
     """The largest size (mm, the bounding box's longest side) of a line set that fits the disc, as fit_cubes does for
-    the cubes, and the patch centre's distance from the hub: (size, y_centre)."""
+    the cubes, and the patch centre's distance from the hub: (size, y_centre). far_mm: as for fit_cubes."""
     def make(size):
         wires = target.lineset_to_wires(place_lineset(points, size, yaw_deg, pitch_deg, near_mm), lines, design.row_mm)
         return target.wires_cloud(wires, design.eye_distance_mm, 0.3)
+    if far_mm is not None:
+        cap = (far_mm - near_mm) / max(float(np.ptp(place_lineset(points, 1.0, yaw_deg, pitch_deg, 0.0)[:, 2])), 1e-9)
+        if cap < size_range[0]:
+            raise ValueError(f"a drawing from {-near_mm:g} mm in front of the disc to {-far_mm:g} mm in front is at "
+                             f"most {max(cap, 0):.1f} mm wide: bring its nearest point farther out")
+        size_range = (size_range[0], min(size_range[1], cap))
     size, yc = fit_scale(design, preset, make, *size_range)
     return math.floor(size * 20.0) / 20.0, yc
 
