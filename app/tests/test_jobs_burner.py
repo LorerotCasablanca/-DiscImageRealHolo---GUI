@@ -102,3 +102,18 @@ def test_burner_outcome(tmp_path):
     assert burner.outcome(tmp_path, 1, burn=True).state == "unknown"
     (tmp_path / "burn-result.json").write_text(json.dumps({"result": {"ElapsedSeconds": 900}}))
     assert burner.outcome(tmp_path, 0, burn=True).state == "burned"
+
+
+@pytest.mark.parametrize(("stage", "last_action", "context"), [
+    ("write", 5, "last IMAPI2 phase: Closing the disc"),
+    ("write", 7, "last IMAPI2 phase: Verifying"),
+    ("configure", -1, "stage 'configure'"),
+])
+def test_burn_failure_reports_phase_and_hresult(tmp_path, stage, last_action, context):
+    failure = {"result": {"Stage": stage, "LastAction": last_action, "HResult": -2147467259, "Error": "COM error"}}
+    (tmp_path / "failure.json").write_text(json.dumps(failure), encoding="utf-8")
+
+    out = burner.outcome(tmp_path, 1, burn=True)
+
+    assert out.state == "failed"
+    assert out.message == f"The burn failed ({context}) [0x80004005]: COM error"

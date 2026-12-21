@@ -149,7 +149,12 @@ def outcome(log_dir, exit_code, burn):
     fail = read_json(log_dir / "failure.json")
     if fail is not None:
         r = fail.get("result") or {}
-        return Outcome("failed", f"The write failed in stage '{r.get('Stage')}': {r.get('Error')}", pre, fail)
+        stage, action = r.get("Stage"), r.get("LastAction")
+        phase = ACTIONS.get(action) if stage == "write" and isinstance(action, int) else None
+        context = f"last IMAPI2 phase: {phase}" if phase else f"stage '{stage}'"
+        hresult = r.get("HResult")
+        code = f" [0x{hresult & 0xFFFFFFFF:08X}]" if isinstance(hresult, int) else ""
+        return Outcome("failed", f"The burn failed ({context}){code}: {r.get('Error')}", pre, fail)
     if not (log_dir / "burn-attempt.json").is_file():
         msg = "Nothing was written: " + ("; ".join(problems) if problems else "the script stopped before writing.")
         return Outcome("preflight-failed", msg, pre)

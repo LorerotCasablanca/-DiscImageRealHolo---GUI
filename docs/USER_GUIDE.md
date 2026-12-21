@@ -111,6 +111,9 @@ Verify the image hash, refresh the chosen recorder, check its medium and capacit
 preflight. Burning is a separate, explicit action with typed confirmation. A mismatch or failed preflight
 blocks writing. Do not change the disc after preflight. Never disconnect a recorder or power down during
 writing. Successful IMAPI completion means only that the drive accepted the data, not that the image is visible.
+The progress bar includes closing and verification, so 100% of sectors in the log does not mean the burn
+succeeded. If the burn fails, the outcome shows the last reported IMAPI2 phase and the Windows error code
+when available.
 
 Only blank **DVD-R** (all modes) and **CD-R** (Classic Mode 1 only) are accepted in the GUI. Rewritable,
 audio, raw CD, Blu-ray and label-etching operations are not supported. An unresponsive USB drive, a drive that
