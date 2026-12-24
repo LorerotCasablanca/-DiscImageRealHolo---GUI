@@ -15,7 +15,7 @@ Design for one lamp and viewer using an NVIDIA GPU and compatible driver. No dis
 - **Depth placement** chooses where the patch floats: **Behind the disc (depth)** or **Out of the disc (relief)**. Negative **Nearest depth** brings the target towards you. With **3D weighted Gerchberg-Saxton, wires** the drawing must stay on one side, so its size is limited by the nearest depth.
 - For a path-traced patch, moving a single model in the editor does not set its final depth: the engine fits the scene as a group. Try **Nearest depth** -15 mm and **Deepest point** -6 mm. The latter is a limit, not a promise to stretch the scene. **Through the disc (half out, half in)** centres the visible depth range on the surface (up to 12 mm either way). **Preview target** shows the resulting depths below these fields. Relative to the rim, points in front move against your head and points behind follow it.
 - Start with the **650 nm red** preset: lamp **800 mm**, viewer **400 mm**, viewing zone **100 mm**. **Auto** chooses an angle the spiral can encode.
-- A broader LED spectrum can blur depth. Use the optional LED simulation to compare. **Never look into a laser beam or its reflection from the disc.**
+- A broader LED spectrum can blur depth. Use the optional LED simulation to compare. For a white LED torch pick the **White LED torch** preset (designed for 560 nm, zone 80 mm) and keep the scene within a few mm of the disc: a 650 nm design is much poorer in white light (simulated correlation 0.37 against 0.87). Marks are assumed to have the same contrast at every wavelength, which is not measured. **Never look into a laser beam or its reflection from the disc.**
 
 ## Which method should I choose?
 

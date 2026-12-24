@@ -166,6 +166,45 @@ def led_samples(center_nm, fwhm_nm, n, span=1.1):
     return list(lam), list(w / w.sum())
 
 
+WHITE_LED_NM = (430.0, 690.0)
+
+
+def white_led_weights(lam_nm):
+    """Relative luminous power of a phosphor-converted white LED at the wavelengths (nm): its spectrum (a 452 nm
+    blue pump and a broad phosphor peaking at 560 nm, the lamp model of the Disc Diffraction Studio's viewing
+    code) times the eye's luminosity function (CIE y of the Wyman, Sloan and Shirley fit). Not normalised."""
+    lam = np.asarray(lam_nm, dtype=np.float64)
+    blue = np.exp(-0.5 * ((lam - 452.0) / 9.5) ** 2)
+    phosphor = np.exp(-0.5 * ((lam - 560.0) / np.where(lam < 560.0, 42.0, 68.0)) ** 2)
+
+    def lobe(mu, s1, s2):
+        t = (lam - mu) / np.where(lam < mu, s1, s2)
+        return np.exp(-0.5 * t * t)
+    ybar = 0.821 * lobe(568.8, 46.9, 40.5) + 0.286 * lobe(530.9, 16.3, 31.1)
+    return (0.75 * blue + phosphor) * ybar
+
+
+def white_led_centroid(lo=WHITE_LED_NM[0], hi=WHITE_LED_NM[1]):
+    """The luminous centre of gravity of a white LED, nm: the wavelength a hologram should be designed for so that
+    the colours of the light the eye sees are spread evenly about the design."""
+    lam = np.linspace(lo, hi, 521)
+    w = white_led_weights(lam)
+    return float((lam * w).sum() / w.sum())
+
+
+def white_led_samples(n, lo=WHITE_LED_NM[0], hi=WHITE_LED_NM[1]):
+    """Wavelengths and weights (sum 1) of a white LED seen by the eye: n even steps from lo to hi nm."""
+    lam = np.linspace(lo, hi, max(int(n), 2))
+    w = white_led_weights(lam)
+    return list(lam), list(w / w.sum())
+
+
+def white_sample_count(design, depth_mm, step_mm=0.2, most=31):
+    """The spectral samples a white LED needs, as led_sample_count (the span is the whole 430-690 nm band)."""
+    smear = abs(depth_mm) * design.carrier_u * (WHITE_LED_NM[1] - WHITE_LED_NM[0]) / design.wavelength_nm
+    return int(min(most, max(9, math.ceil(smear / step_mm) + 1)))
+
+
 def led_sample_count(design, depth_mm, fwhm_nm, span=1.1, step_mm=0.1, most=25):
     """Spectral samples needed for a smooth image: a point depth_mm behind the disc moves by depth u dlambda / lambda
     with the wavelength; neighbouring samples should not move it by more than step_mm (about the eye's resolution)."""

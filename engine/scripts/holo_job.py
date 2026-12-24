@@ -692,10 +692,12 @@ class SimProgress:
     EYE_DONE = re.compile(r"^\s*eye ([+-]?\d+(?:\.\d+)?) mm: \d+ tiles")
     EYES = re.compile(r"^image .* eyes \[(.*)\]")
 
-    def __init__(self, eyes, led):
+    def __init__(self, eyes, led, white=False):
         n = len(eyes.split(",")) if eyes else 3
-        # cost of simulate_eye.py's render calls: stills (every turn), 7 head positions and the LED (one turn in 4)
-        self.plan = [float(n), 7 / 4] + ([8 / 4] if led else [])
+        # cost of simulate_eye.py's render calls: stills (every turn), 7 head positions, the LED (one turn in 4)
+        # and the white LED (one turn in 4, about 25 wavelengths)
+        self.plan = [float(n), 7 / 4] + ([8 / 4] if led else []) + ([25 / 4] if white else [])
+        self.names = ("still views", "head movement") + (("LED",) if led else ()) + (("white LED",) if white else ())
         self.begin(0.0, 1.0, "")
 
     def begin(self, base, span, text):
@@ -713,7 +715,7 @@ class SimProgress:
             k = min(self.call, len(self.plan) - 1)
             self.call += 1
             before, total = sum(self.plan[:k]), sum(self.plan)
-            what = ("still views", "head movement", "LED")[min(k, 2)]
+            what = self.names[min(k, len(self.names) - 1)]
 
             def step(done, n):
                 self.report((before + self.plan[k] * done / max(n, 1)) / total, f"{what}, {done} of {n}")
@@ -758,7 +760,7 @@ class LineWatch:
         return getattr(self.stream, name)
 
 
-def simulate(sidecar, eyes, led=False):
+def simulate(sidecar, eyes, led=False, white=False):
     with open(sidecar, encoding="utf-8") as fh:
         meta = json.load(fh)
     iso_path = sidecar[:-5] if sidecar.lower().endswith(".iso.json") else sidecar
@@ -770,7 +772,7 @@ def simulate(sidecar, eyes, led=False):
     sys.path.insert(0, HERE)
     base = os.path.dirname(os.path.abspath(iso_path))
     order = ("sim_stereo.png", "sim_views.png", "sim_whole.png")
-    track = SimProgress(eyes, led and not window)
+    track = SimProgress(eyes, led and not window, white and not window)
     if window:
         sys.stdout = LineWatch(sys.stdout, track.line)
     else:
@@ -779,8 +781,8 @@ def simulate(sidecar, eyes, led=False):
 
     def run(folder, extra, text):
         before = {p: os.path.getmtime(p) for p in glob.glob(os.path.join(folder, "sim_*.png"))}
-        argv = ["--iso", iso_path] + extra + (["--eyes", eyes] if eyes else []) + (["--led"] if led and not window
-                                                                                    else [])
+        argv = (["--iso", iso_path] + extra + (["--eyes", eyes] if eyes else [])
+                + (["--led"] if led and not window else []) + (["--white"] if white and not window else []))
         message = run_script(script, argv)
         if message:
             raise ValueError(text + message)
@@ -827,9 +829,10 @@ def main():
     ap.add_argument("--stop-file", default=None, help="finish after the current pass when this file appears")
     ap.add_argument("--eyes", default=None, help="with --simulate: eye positions, mm sideways (e.g. -32.5,0,32.5)")
     ap.add_argument("--led", action="store_true", help="with --simulate (patch holograms): also a red LED, 20 nm wide")
+    ap.add_argument("--white", action="store_true", help="with --simulate (patch holograms): also a white LED")
     a = ap.parse_args()
     try:
-        return compute(a.request, a.stop_file) if a.request else simulate(a.simulate, a.eyes, a.led)
+        return compute(a.request, a.stop_file) if a.request else simulate(a.simulate, a.eyes, a.led, a.white)
     except Exception as e:                                        # noqa: BLE001 - reported to the user, with the trace
         traceback.print_exc(file=sys.stdout)
         sys.stdout.flush()

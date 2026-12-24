@@ -76,18 +76,22 @@ LIGHT_PRESETS = [
     ("Red laser pointer, 660 nm, at 80 cm", "laser", 660.0, 800.0, 400.0, 100.0),
     ("Red laser pointer, 650 nm, at 1.5 m (sharper, dimmer)", "laser", 650.0, 1500.0, 400.0, 100.0),
     ("Red LED torch, 630 nm, at 1 m", "led", 630.0, 1000.0, 400.0, 100.0),
+    ("White LED torch, designed for 560 nm, at 1 m", "white", 560.0, 1000.0, 400.0, 80.0),
     ("Custom", None, None, None, None, None),
 ]
-SOURCE_TYPES = [("laser", "Laser pointer (point source)"), ("led", "Red LED torch (small source)")]
+SOURCE_TYPES = [("laser", "Laser pointer (point source)"), ("led", "Red LED torch (small source)"),
+                ("white", "White LED torch (small source)")]
 
 # where a patch target sits against the disc: key, label; and its (nearest, farthest) depth, mm (< 0: in front)
 DEPTH_PLACEMENTS = [("behind", "Behind the disc (depth)"), ("front", "Out of the disc (relief)"),
                     ("through", "Through the disc (half out, half in)"), ("custom", "Custom")]
 DEPTH_PRESETS = {"behind": (6.0, 40.0), "front": (-20.0, -1.0), "through": (-12.0, 12.0)}
 # sideways smear of a point per mm of its distance from the disc: carrier u ~ 0.46 (lamp at ~27 degrees) times the
-# source's band over 650 nm; a red LED spans ~20 nm, a white LED ~250 nm (430-680 nm)
+# source's band over 650 nm; a red LED spans ~20 nm, a white LED ~250 nm (430-680 nm). A hologram designed for the
+# white LED's luminous centre (560 nm, u ~ 0.40) has the same smear centred on the point
 LED_SMEAR_PER_MM = 0.46 * 20.0 / 650.0
 WHITE_SMEAR_PER_MM = 0.46 * 250.0 / 650.0
+WHITE_DESIGN_SMEAR_PER_MM = 0.40 * 260.0 / 560.0
 
 # frame of the patch against the target's size, before a preview measured it (two cubes, the engine's defaults)
 DEFAULT_FRAME = {"kx": 1.625, "ky": 1.44, "dy": -0.016, "cx": 0.0}
@@ -426,7 +430,9 @@ class HologramPanel(ModePanel):
             self.source_type.addItem(label, key)
         self.source_type.setToolTip("A laser pointer gives the sharpest image. A LED's wider spectrum and larger "
                                     "emitter blur the depth; the design is the same, the simulation shows the "
-                                    "difference.")
+                                    "difference. For a white LED choose the white preset: the hologram is then designed "
+                                    "for the middle of its light (560 nm) and the colours smear evenly about each "
+                                    "point instead of all to one side.")
         self.wavelength = dspin(400, 700, 650.0, " nm", 5, 0, "Wavelength of the lamp the hologram is designed for. "
                                                               "A red laser pointer is usually 635-660 nm.")
         self.lamp_distance = dspin(200, 5000, 800.0, " mm", 50, 0,
@@ -584,6 +590,8 @@ class HologramPanel(ModePanel):
         v.addWidget(self.sim_btn)
         self.sim_led = QCheckBox("Also simulate a red LED (20 nm wide spectrum)")
         v.addWidget(self.sim_led)
+        self.sim_white = QCheckBox("Also simulate a white LED (430-690 nm, slower)")
+        v.addWidget(self.sim_white)
         self.sim_auto = QCheckBox("Simulate the result automatically after computing")
         self.sim_auto.setChecked(True)
         self.sim_auto.setToolTip("Fill the Simulated tab as soon as a computation (or Finish now) completes. "
@@ -731,14 +739,20 @@ class HologramPanel(ModePanel):
         widgets = (self.wavelength, self.lamp_distance, self.eye_distance, self.eyebox, self.source_type)
         for w in widgets:
             w.blockSignals(True)
-        self.source_type.setCurrentIndex(0 if p[1] == "laser" else 1)
+        self.source_type.setCurrentIndex(self.source_type.findData(p[1]))
         self.wavelength.setValue(p[2])
         self.lamp_distance.setValue(p[3])
         self.eye_distance.setValue(p[4])
         self.eyebox.setValue(p[5])
         for w in widgets:
             w.blockSignals(False)
+        self._simulated_sources()
         self._edited()
+
+    def _simulated_sources(self):
+        """The LED simulations a source type calls for (the user may still tick the others)."""
+        self.sim_led.setChecked(self.source_type.currentData() == "led")
+        self.sim_white.setChecked(self.source_type.currentData() == "white")
 
     def _light_edited(self, *_):
         current = (self.source_type.currentData(), self.wavelength.value(), self.lamp_distance.value(),
@@ -748,7 +762,8 @@ class HologramPanel(ModePanel):
         self.light_preset.blockSignals(True)
         self.light_preset.setCurrentIndex(match)
         self.light_preset.blockSignals(False)
-        self.sim_led.setChecked(self.source_type.currentData() == "led")
+        self._simulated_sources()
+        self.sim_white.setChecked(self.source_type.currentData() == "white")
         self._edited()
 
     def _edited(self, *_):
@@ -819,7 +834,11 @@ class HologramPanel(ModePanel):
                          "this distance." if self.method_key() == "wgs-wire" else
                          " A larger target reaches through the disc to behind it.")
         reach = max(abs(near), abs(far)) if scene else abs(near)
-        if reach >= 0.05:
+        if reach >= 0.05 and self.source_type.currentData() == "white":
+            text += (f" With a white LED a point {reach:g} mm from the disc smears sideways by up to "
+                     f"{reach * WHITE_DESIGN_SMEAR_PER_MM:.1f} mm, centred on the point (the hologram is designed for "
+                     f"the middle of the LED's light); within 1-2 mm of the disc it stays sharp.")
+        elif reach >= 0.05:
             text += (f" A point {reach:g} mm from the disc stays sharp with a laser, widens by about "
                      f"{reach * LED_SMEAR_PER_MM:.1f} mm with a red LED and smears into a rainbow up to "
                      f"{reach * WHITE_SMEAR_PER_MM:.1f} mm long in white light.")
@@ -2013,7 +2032,8 @@ class HologramPanel(ModePanel):
             if not sidecar:
                 return
         script = paths.engine_script(*SCRIPT)
-        args = ["--simulate", sidecar] + (["--led"] if self.sim_led.isChecked() else [])
+        args = (["--simulate", sidecar] + (["--led"] if self.sim_led.isChecked() else [])
+                + (["--white"] if self.sim_white.isChecked() else []))
 
         def done(result):
             images = result.get("images") or []

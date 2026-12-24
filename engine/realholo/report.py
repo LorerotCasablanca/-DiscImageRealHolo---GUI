@@ -240,7 +240,28 @@ def write_key(eng, meta, path, iso_path):
     deep = max(abs(near), abs(far))                                  # the points farthest from the disc
     shallow = 0.0 if near < 0 < far else min(abs(near), abs(far))    # and those nearest to it
     blur_far, blur_near = (v * d.carrier_u * 20.0 / d.wavelength_nm for v in (deep, shallow))
-    white_far, white_near = (v * d.carrier_u * 250.0 / d.wavelength_nm for v in (deep, shallow))   # 430-680 nm
+    white_far, white_near = (v * d.carrier_u * 260.0 / d.wavelength_nm for v in (deep, shallow))   # 430-690 nm
+    if d.wavelength_nm < 600.0:
+        white_txt = (f"Designed for the luminous centre of a white LED ({d.wavelength_nm:.0f} nm): each colour leaves at a different angle, "
+                     f"so a point farthest from the disc is smeared sideways over up to {it(white_far)} mm and one nearest to it over "
+                     f"{it(white_near)} mm, but the smear is centred on the point and its bright core is much shorter, so the lines stay "
+                     f"readable ({it(white_far / 2)} mm either way at most). In a simulated test scene (a 10 mm cube, 1–18 mm behind "
+                     f"the disc) the correlation with the target under a white LED was 0.87 for a 560 nm design against 0.37 for a "
+                     f"650 nm one. Use a "
+                     f"small LED, in the dark, and keep the scene within a few mm of the disc for the sharpest lines. The two eyes do "
+                     f"not get the same colours (the short ones leave the viewing zone first on the lamp's side). Not measured on a "
+                     f"real disc: the contrast of the marks at {d.wavelength_nm:.0f} nm may differ from the contrast at 650 nm")
+    else:
+        white_txt = (f"Only near the disc: each colour leaves at a different angle, so every point smears sideways into a rainbow "
+                     f"up to {it(white_far)} mm long for the points farthest from the disc and {it(white_near)} mm for those nearest "
+                     f"to it (its bright core is about half as long), with the colours in opposite order behind the disc and in front "
+                     f"of it; within 1–2 mm of the disc {subject} {'stay' if cubes else 'stays'} fairly sharp. The two eyes do not get "
+                     f"the same colours: the short ones leave the viewing zone first on the lamp's side (simulated: the eye 32 mm "
+                     f"towards the lamp gets nothing below about 600 nm, the other eye every colour), and at some head positions the "
+                     f"whole written area lights up in a blue or green band, in the simulation up to 15 times brighter than the "
+                     f"lines, which then show dark. The red part of the image keeps the right depth. A hologram designed for 560 nm "
+                     f"(the “White LED” light of the application, or `--wavelength 560`) centres the rainbow instead of leaving it "
+                     f"all on one side and is much clearer under a white LED")
     where, cue = depth_text(near, far)
     slack = 0.5 * (d.eyebox_mm - 65.0)
     lens_mm = 3.0 * d.lamp_distance_mm / (SPOT_M * 1e3)
@@ -331,7 +352,7 @@ Binary-amplitude Fresnel hologram with horizontal parallax only, computed for λ
 | HeNe 633 nm expanded the same way | As above; the viewing zone moves by {abs(d.carrier_u * (d.wavelength_nm - 633.0) / d.wavelength_nm * d.eye_distance_mm):.0f} mm, the depth grows by {abs(d.wavelength_nm / 633.0 - 1.0) * 100:.0f} % |
 | **Bare** red power LED (620–660 nm, 1–3 W), with no lens or diffuser, at 40–60 cm | More light and little speckle; the far lines widen because of the 20 nm band: about {it(blur_far)} mm for the points farthest from the disc, {it(blur_near)} mm for those nearest to it. The source must stay small: seen from the disc, each mm of emitter at 50 cm adds {it(deep / 500.0, 2)} mm of blur to the points farthest from the disc |
 | Several red LEDs in a **vertical** row | Averages the speckle without blurring (vertically the light is diffuse anyway) |
-| White LED, torch | Only near the disc: each colour leaves at a different angle, so every point smears sideways into a rainbow up to {it(white_far)} mm long for the points farthest from the disc and {it(white_near)} mm for those nearest to it (its bright core is about half as long), with the colours in opposite order behind the disc and in front of it; within 1–2 mm of the disc {subject} {"stay" if cubes else "stays"} fairly sharp. The two eyes do not get the same colours: the short ones leave the viewing zone first on the lamp's side (simulated: the eye 32 mm towards the lamp gets nothing below about 600 nm, the other eye every colour), and at some head positions the whole written area lights up in a blue or green band, in the simulation up to 15 times brighter than the lines, which then show dark. The red part of the image keeps the right depth |
+| White LED, torch | {white_txt} |
 
 Expected brightness, an order-of-magnitude estimate.{dimmer} If {pct(eff)} % of the light goes into the image (to be
 measured: between {pct(0.2 * eff)} and {pct(2 * eff)} % depending on the contrast of the marks at {d.wavelength_nm:.0f} nm), a fully written area like the
@@ -380,7 +401,8 @@ def add_simulation(path, sim, design, medium=MEDIA[DEFAULT]):
     with open(path, encoding="utf-8") as fh:
         txt = strip_simulation(fh.read())
     rows = []
-    for key, name in (("laser", f"Laser {design.wavelength_nm:.0f} nm"), ("led_20nm", "LED, 20 nm band")):
+    for key, name in (("laser", f"Laser {design.wavelength_nm:.0f} nm"), ("led_20nm", "LED, 20 nm band"),
+                      ("white_led", "White LED, 430–690 nm")):
         for ex, m in (sim.get(key) or {}).items():
             v = float(ex)
             eye = "at the centre" if abs(v) < 1e-6 else f"at {'−' if v < 0 else '+'}{it(abs(v))} mm"
@@ -403,7 +425,8 @@ sign of each sync frame), then an eye with a {it(design.pupil_mm, 0)} mm pupil f
                 + "\n".join(f"| {name} | {it(lum * irr)} | {it(lum * irr * r)} |" for name, irr in SOURCES) + "\n")
     names = (("sim_stereo.png", "left | right eye, to fuse with parallel eyes"),
              ("sim_eye+0.png", "simulated | target"),
-             ("sim_parallax.gif", "the head crossing the viewing zone"), ("sim_eye+0_led.png", "LED"))
+             ("sim_parallax.gif", "the head crossing the viewing zone"), ("sim_eye+0_led.png", "LED"),
+             ("sim_eye+0_white.png", "white LED"))
     here = os.path.dirname(os.path.abspath(path))
     shown = ", ".join(f"`{n}` ({what})" for n, what in names if os.path.exists(os.path.join(here, n)))
     out += f"""

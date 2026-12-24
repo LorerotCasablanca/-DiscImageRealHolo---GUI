@@ -3,6 +3,7 @@ EFMPlus), then the eye model at several positions.
 
     python scripts/simulate_eye.py --iso out/cubes/cubes_hologram.iso
     python scripts/simulate_eye.py --iso ... --led            # + a red LED, 20 nm wide (every 4th turn)
+    python scripts/simulate_eye.py --iso ... --white          # + a white LED (430-690 nm; design the hologram for 560 nm)
     python scripts/simulate_eye.py --iso ... --stride 4       # every 4th turn only (4x faster preview)
     python scripts/simulate_eye.py --iso disc.iso --meta disc.holograms/02/patch.json   # one of several holograms
 
@@ -26,7 +27,7 @@ from dvdgrating.geometry import preset_from_meta                       # noqa: E
 from realholo.chain import IsoReader                                    # noqa: E402
 from realholo.config import Design                                      # noqa: E402
 from realholo.engine import Patch, dark_sector_q                        # noqa: E402
-from realholo.eye import led_sample_count, led_samples                 # noqa: E402
+from realholo.eye import led_sample_count, led_samples, white_led_samples, white_sample_count  # noqa: E402
 from realholo.media import medium_of                                   # noqa: E402
 from realholo.report import add_simulation                             # noqa: E402
 from realholo.simulate import ideal, image_window, iso_levels, marker_ratio, metrics, montage, render, to_png  # noqa: E402
@@ -46,8 +47,10 @@ def main():
     ap.add_argument("--stride", type=int, default=1, help="simulate one turn in n (drawn at random)")
     ap.add_argument("--px", type=float, default=0.04, help="image pixel on the disc, mm")
     ap.add_argument("--led", action="store_true", help="also simulate a red LED (20 nm FWHM)")
+    ap.add_argument("--white", action="store_true",
+                    help="also simulate a phosphor white LED (430-690 nm, weighted by the eye's sensitivity)")
     ap.add_argument("--keep-stills", action="store_true",
-                    help="keep the still images and their figures (sim_metrics.json): redo the animation and the LED only")
+                    help="keep the still images and their figures (sim_metrics.json): redo the animation and the LEDs only")
     a = ap.parse_args()
     t0 = time.time()
     meta_path = a.meta or a.iso + ".json"
@@ -133,6 +136,17 @@ def main():
         out["led_20nm"] = {"+0.0": metrics(img, ref)}
         to_png(img, os.path.join(base, "sim_eye+0_led.png"), gamma=0.55, aspect_y=aspect,
                label=f"simulated, LED {d.wavelength_nm:.0f} nm FWHM {LED_FWHM_NM:.0f} nm ({n_lam} wavelengths), eye 0")
+    if a.white:
+        n_lam = white_sample_count(d, float(np.abs(cloud["d"]).max()))
+        lam, wts = white_led_samples(n_lam)
+        say(f"white LED: {n_lam} wavelengths, {lam[0]:.0f}..{lam[-1]:.0f} nm")
+        wimgs, _ = render(patch, lev, [0.0], (None,), wavelengths=lam, weights=wts, nx=nx, ybin_mm=YBIN_MM,
+                          turn_stride=max(a.stride, 4), window=(xr, yr), say=say)
+        img = wimgs[(0.0, None)]
+        ref = ideal(patch, 0.0, (xr, yr), nx, img.shape[0], blur_px=1.0)
+        out["white_led"] = {"+0.0": metrics(img, ref)}
+        to_png(img, os.path.join(base, "sim_eye+0_white.png"), gamma=0.55, aspect_y=aspect,
+               label=f"simulated, white LED ({n_lam} wavelengths), design {d.wavelength_nm:.0f} nm, eye 0")
     out["seconds"] = round(time.time() - t0, 1)
     with open(metrics_path, "w", encoding="utf-8") as fh:
         json.dump(out, fh, indent=1)

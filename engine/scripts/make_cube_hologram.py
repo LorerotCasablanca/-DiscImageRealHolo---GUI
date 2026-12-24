@@ -91,7 +91,9 @@ def parse():
     ap.add_argument("--media-id", action="append", default=None,
                     help="manufacturer code (MID) of the discs the calibration belongs to, e.g. 'MCC 03RG20' "
                          "(repeatable); data/calibrations.json knows it for its calibrations")
-    ap.add_argument("--wavelength", type=float, default=650.0, help="design wavelength, nm")
+    ap.add_argument("--wavelength", type=float, default=650.0,
+                    help="design wavelength, nm (650: laser pointer; 560: a white LED torch, see --simulate --white "
+                         "in simulate_eye.py)")
     ap.add_argument("--outer", type=float, default=0.0,
                     help="size of the target, mm: the outer cube's edge, a line set's longest side, a scene's width "
                          "(0: the largest that fits)")

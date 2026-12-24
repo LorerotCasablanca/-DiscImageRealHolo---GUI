@@ -139,3 +139,18 @@ def test_simulation_progress(monkeypatch):
     watch.write(", 10 s\n")
     assert shown[-1] == (0.875, "Hologram 2 of 2: Simulating what the eyes see: eye 2 of 2, 50%")
     assert out.getvalue().count("\n") == 4
+
+
+def test_simulation_progress_names_the_white_led(monkeypatch):
+    shown = []
+    monkeypatch.setattr(holo_job, "progress", lambda f, text: shown.append((round(f, 3), text)))
+    track = holo_job.SimProgress("0", led=False, white=True)
+
+    def render(engine, levels, eye_dx=(0.0,), focus=(None,), progress=None, **kw):
+        progress(1, 1)
+        return {}, None
+    tracked = track.wrap(render)
+    tracked(None, None, [0.0], (None,))
+    tracked(None, None, [0.0], (None,))
+    tracked(None, None, [0.0], (None,))
+    assert shown[-1][0] == 1.0 and "white LED, 1 of 1" in shown[-1][1]

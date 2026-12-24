@@ -24,6 +24,7 @@ except ImportError:                                       # pragma: no cover - a
     cp = None
 
 NS = 80                  # (state 1..4) x (trailing zeros 0..9) x (level)
+THREADS = 128            # threads per block of the search kernel (at least NS: one per state)
 LAMBDA0_MM = 550e-6      # the design wavelength of the stripes
 DITHER_CELL_MM = 0.025   # the grid the lit decision's dither runs on
 FILLER = 0xA5
@@ -70,9 +71,19 @@ class Tables:
                             w1, w4 = int(mw[b, 0]), int(mw[b, 3])
                             branch = (2 <= tz + int(T.leading_zeros[w1]) <= 10) and (2 <= tz + int(T.leading_zeros[w4]) <= 10)
                         self.safe[i, b] = 1 if (b >= 88 and fits and not branch) else 0
+        # the safe transitions (source state * 256 + byte in the low 16 bits) sorted by destination state (the high
+        # bits), cut into THREADS equal slices, stored transposed so that a warp's loads are one coalesced read:
+        # slice t's k-th transition is edge_key[k * THREADS + t]; 0xFFFFFFFF pads the last slice
+        src, byt = np.nonzero(self.safe)
+        dst = self.next_any[src, byt].astype(np.int64)
+        packed = ((dst << 16) | (src * 256 + byt))[np.argsort(dst, kind="stable")].astype(np.uint32)
+        self.edge_rows = -(-packed.size // THREADS)
+        padded = np.full(self.edge_rows * THREADS, 0xFFFFFFFF, dtype=np.uint32)
+        padded[:packed.size] = packed
         self.g_next = cp.asarray(self.next_any)
         self.g_safe = cp.asarray(self.safe)
         self.g_pat = cp.asarray(self.pat)
+        self.g_edge_key = cp.asarray(np.ascontiguousarray(padded.reshape(THREADS, self.edge_rows).T).ravel())
 
 
 def byte_cost(pat, lev, h):
@@ -129,6 +140,7 @@ __device__ __forceinline__ float unord(unsigned int u) {
 }
 extern "C" __global__ void dp(const float* tgt, const unsigned char* mode, const unsigned char* forced,
                               const short* nxt_tab, const unsigned char* safe, const unsigned short* pat,
+                              const int edge_rows, const unsigned int* edge_key,
                               unsigned short* bp, unsigned char* out, float* best, float pen, int F) {
     const int NS = 80;
     int f = blockIdx.x;
@@ -157,8 +169,34 @@ extern "C" __global__ void dp(const float* tgt, const unsigned char* mode, const
         }
         if (t < NS) nx[t] = 0xFFFFFFFFFFFFFFFFull;
         __syncthreads();
-        if (t < NS && cost[t] < INF) {
-            int i = t, s = i / 20, lev = i & 1;
+        if (m == 1) {
+            // a lit byte: the thread takes its slice of the transitions (sorted by destination), keeps the running
+            // minimum for its destination and merges it at a destination change: about 200 atomics per byte instead
+            // of one per transition. The key is the cost's order-preserving bits and the transition, so the result is
+            // the one atomicMin over all transitions gives.
+            unsigned long long run = 0xFFFFFFFFFFFFFFFFull;
+            int cur = -1;
+            for (int r = 0; r < edge_rows; r++) {
+                unsigned int w = edge_key[r * blockDim.x + t];
+                if (w == 0xFFFFFFFFu) break;
+                int d = w >> 16;
+                if (d != cur) {
+                    if (cur >= 0 && run != 0xFFFFFFFFFFFFFFFFull) atomicMin(&nx[cur], run);
+                    cur = d;
+                    run = 0xFFFFFFFFFFFFFFFFull;
+                }
+                unsigned int key = w & 0xFFFFu;
+                int i = key >> 8;
+                float c0 = cost[i];
+                if (c0 >= INF) continue;
+                float c = C[(i / 20) * 256 + (key & 255)];
+                if (!(i & 1)) c = -c;
+                unsigned long long v = ((unsigned long long)ord(c0 + c) << 32) | key;
+                run = v < run ? v : run;
+            }
+            if (cur >= 0 && run != 0xFFFFFFFFFFFFFFFFull) atomicMin(&nx[cur], run);
+        } else if (t < NS && cost[t] < INF) {
+            int i = t;
             float c0 = cost[i];
             if (m == 2) {
                 int b = forced[f * 91 + k];
@@ -172,9 +210,7 @@ extern "C" __global__ void dp(const float* tgt, const unsigned char* mode, const
             } else {
                 for (int b = 88; b < 256; b++) {
                     if (!safe[i * 256 + b]) continue;
-                    float c;
-                    if (m == 0) c = (b == 0xA5) ? 0.f : pen;
-                    else { c = C[s * 256 + b]; if (!lev) c = -c; }
+                    float c = (b == 0xA5) ? 0.f : pen;
                     int j = nxt_tab[i * 256 + b];
                     atomicMin(&nx[j], ((unsigned long long)ord(c0 + c) << 32) | (unsigned int)(i * 256 + b));
                 }
@@ -266,9 +302,10 @@ def search(tab, target, mode, forced, pen=PENALTY, batch=20000, dark=None):
         b = min(int(todo.size), a + batch)
         n = b - a
         bp = cp.empty((n, 91, NS), dtype=cp.uint16)
-        dp((n,), (128,), (cp.ascontiguousarray(tgt_t[a:b]), cp.ascontiguousarray(mode_t[a:b]),
-                          cp.ascontiguousarray(forced_t[a:b]), tab.g_next, tab.g_safe, tab.g_pat, bp,
-                          out_t[a:b], best_t[a:b], np.float32(pen), np.int32(n)))
+        dp((n,), (THREADS,), (cp.ascontiguousarray(tgt_t[a:b]), cp.ascontiguousarray(mode_t[a:b]),
+                              cp.ascontiguousarray(forced_t[a:b]), tab.g_next, tab.g_safe, tab.g_pat,
+                              np.int32(tab.edge_rows), tab.g_edge_key, bp,
+                              out_t[a:b], best_t[a:b], np.float32(pen), np.int32(n)))
         del bp
     out[todo] = out_t
     best[todo] = best_t
