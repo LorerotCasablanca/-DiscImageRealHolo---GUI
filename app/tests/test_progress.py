@@ -118,11 +118,14 @@ def test_simulation_progress(monkeypatch):
     track = holo_job.SimProgress("-32.5,0,32.5", led=False)
 
     def render(engine, levels, eye_dx=(0.0,), focus=(None,), progress=None, **kw):
+        kw["chunk_progress"](0.5)
         for k in range(len(eye_dx)):
             progress(k + 1, len(eye_dx))
         return {}, None
     tracked = track.wrap(render)
     tracked(None, None, [-32.5, 0.0, 32.5], (None,), turn_stride=1)
+    assert shown[0] == (round(1.5 / 4.75, 3), "Simulating what the eyes see: still views, 50%")
+    assert [f for f, _ in shown] == sorted(f for f, _ in shown)
     assert shown[-1] == (round(3 / 4.75, 3), "Simulating what the eyes see: still views, 3 of 3")
     tracked(None, None, [float(v) for v in range(7)], (None,), turn_stride=4)
     assert shown[-1][0] == 1.0 and "head movement, 7 of 7" in shown[-1][1]
@@ -139,6 +142,11 @@ def test_simulation_progress(monkeypatch):
     watch.write(", 10 s\n")
     assert shown[-1] == (0.875, "Hologram 2 of 2: Simulating what the eyes see: eye 2 of 2, 50%")
     assert out.getvalue().count("\n") == 4
+
+    track.begin(0.5, 0.5, "Window: ")
+    track.line("image 400 x 300, 12 tiles, eyes [-32.5, 0.0]")
+    track.line("  all eyes: 50 %, 10 s (about 10 s to go)")
+    assert shown[-1] == (0.75, "Window: Simulating what the eyes see: all eyes, 50%")
 
 
 def test_simulation_progress_names_the_white_led(monkeypatch):

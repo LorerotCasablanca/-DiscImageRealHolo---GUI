@@ -70,7 +70,7 @@ def write_iso(path, eng, bytes_path, zone, say=print):
                 by[F[i0:i1] - f0] = by_all[i0:i1]
             buf = np.empty((n, 2048), dtype=np.uint8)
             buf[rows, cols] = by[ok] ^ mask
-            fh.write(buf.tobytes())
+            fh.write(buf)
     say(f"image {path}: {total} sectors ({os.path.getsize(path) / 2**30:.2f} GiB), {time.time() - t0:.0f} s")
     return total
 
@@ -217,6 +217,7 @@ def verify_iso(path, eng, bytes_path, zone, plan, blocks=24, seed=3, meta=None, 
             steered[plan["want"][blk, h, :k].astype(np.int64) * FRAMES_PER_SECTOR + 24 + h] = True
         n["given_up"] += int(given.sum())
         n["most_given_up_per_block"] = max(n["most_given_up_per_block"], int(given.sum()))
+        planned = efm.encode(want, CATEGORY_OF[kinds], np.ones(FRAMES_PER_BLOCK, bool))
         for k in range(FRAMES_PER_BLOCK):
             kind = int(kinds[k])
             if given[k]:
@@ -228,8 +229,7 @@ def verify_iso(path, eng, bytes_path, zone, plan, blocks=24, seed=3, meta=None, 
             if not np.array_equal(fb[k, b0:b1], want[k, b0:b1]):
                 n["other_bytes"] += 1
                 continue
-            planned = efm.encode(want[k:k + 1], CATEGORY_OF[[kind]], np.ones(1, bool))[0]
-            got, exp = x[k, 32 + 16 * b0:32 + 16 * b1], planned[32 + 16 * b0:32 + 16 * b1]
+            got, exp = x[k, 32 + 16 * b0:32 + 16 * b1], planned[k, 32 + 16 * b0:32 + 16 * b1]
             n["other_bits"] += not (np.array_equal(got, exp) or np.array_equal(got, -exp))
             if act[k]:
                 n["scene_po" if kind >= 24 else "scene"] += 1

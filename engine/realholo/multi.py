@@ -17,6 +17,7 @@ import json
 import os
 import shutil
 import time
+from contextlib import nullcontext
 from dataclasses import dataclass
 
 import numpy as np
@@ -147,8 +148,8 @@ def payload_mask(protected, s0, s1):
     return protected.reshape(-1, FRAMES_PER_SECTOR)[s0:s1, PAYLOAD_KIND]
 
 
-def picture_digest(path, protected):
-    """Hash just the reserved user bytes, in physical order, independently of steering and patch contents."""
+def picture_digest(path, protected, *, image_hash=None, progress=None):
+    """Check reserved bytes in physical order; optionally hash the final image in the same read."""
     digest = hashlib.sha256()
     total = protected.size // FRAMES_PER_SECTOR
     if os.path.getsize(path) != 2048 * total:
@@ -156,8 +157,12 @@ def picture_digest(path, protected):
     with open(path, "rb") as fh:
         for s0 in range(0, total, iso.SECTORS_PER_WRITE):
             s1 = min(total, s0 + iso.SECTORS_PER_WRITE)
-            buf = np.fromfile(fh, dtype=np.uint8, count=(s1 - s0) * 2048).reshape(-1, 2048)
+            buf = np.fromfile(fh, dtype=np.uint8, count=(s1 - s0) * 2048).reshape(s1 - s0, 2048)
+            if image_hash is not None:
+                image_hash.update(buf)
             digest.update(buf[payload_mask(protected, s0, s1)])
+            if progress is not None:
+                progress(s1 * 2048, total * 2048)
     return digest.hexdigest()
 
 
@@ -190,13 +195,18 @@ class Pictures:
             self.classic.paint(buf, s0, self)
         self.digest.update(buf[mask])
 
+    def writing(self):
+        """Classic photos render on the CUDA card, else on CPU threads, only while the image is written."""
+        return self.classic.writer_context() if self.classic is not None else nullcontext()
+
 
 def write_iso(path, parts, preset, total, say=print, progress=None, pictures=None):
     """The image: the dark filler everywhere, every patch's frames with their bytes (read from disk in order)."""
     t0 = time.time()
     psn_off = preset.psn_offset
     src = [(p.f // FRAMES_PER_SECTOR, p.f % FRAMES_PER_SECTOR, p.data) for p in parts]
-    with open(path, "wb") as fh:
+    renderer = ""
+    with open(path, "wb") as fh, (pictures.writing() if pictures is not None else nullcontext()):
         for s0 in range(0, total, iso.SECTORS_PER_WRITE):
             s1 = min(total, s0 + iso.SECTORS_PER_WRITE)
             buf = iso.background(psn_off, s0, s1)
@@ -206,11 +216,13 @@ def write_iso(path, parts, preset, total, say=print, progress=None, pictures=Non
                 i0, i1 = np.searchsorted(lba, [s0, s1])
                 if i1 > i0:
                     iso.put_frames(buf, s0, psn_off, lba[i0:i1], kind[i0:i1], by[i0:i1])
-            fh.write(buf.tobytes())
+            fh.write(buf)
             if progress is not None:
                 progress(s1, total)
-    say(f"image {path}: {total} sectors, {len(parts)} holograms ({os.path.getsize(path) / 2**30:.2f} GiB), "
-        f"{time.time() - t0:.0f} s")
+        if pictures is not None and pictures.classic is not None:
+            renderer = f", Classic photos on {pictures.classic.renderer}"
+    say(f"image {path}: {total} sectors, {len(parts)} holograms ({os.path.getsize(path) / 2**30:.2f} GiB)"
+        f"{renderer}, {time.time() - t0:.0f} s")
     return total
 
 
@@ -293,25 +305,33 @@ def compose(iso_path, parts, preset, extra=None, sidecar=None, say=print, stage=
     if free < total * 2048 + (64 << 20):
         raise OSError(f"Not enough free space in {folder}: {total * 2048:,} bytes needed, {free:,} available.")
     at("image", f"Writing the disc image ({len(parts)} holograms)")
+    classic = pictures.classic if pictures is not None else None
     write_iso(iso_path, parts, preset, total, say=say, pictures=pictures,
-              progress=lambda done, n: at("image", f"Writing the disc image: {done:,} / {n:,} sectors", done / n))
+              progress=lambda done, n: at("image", "Writing the disc image"
+                                          + (f" ({classic.renderer})" if classic is not None else "")
+                                          + f": {done:,} / {n:,} sectors", done / n))
     extra = dict(extra or {})
     if parts:
         at("steer", "Steering the PO parity of the image")
         extra["po_steering"] = steer_iso(iso_path, parts, preset, spiral, total, say=say, pictures=pictures,
                                          progress=lambda done, n: at("steer", "Steering the PO parity of the image",
                                                                      done / n))
+    def hash_progress(done, n):
+        at("hash", f"Checking the image (SHA-256): {done / 1e9:.2f} / {n / 1e9:.2f} GB", done / n)
+
+    say("hashing the image ...")
     if pictures is not None:
         at("hash", "Verifying the protected picture bytes after composition")
         digest = pictures.digest.hexdigest()
-        if digest != picture_digest(iso_path, pictures.protected):
+        image_hash = hashlib.sha256()
+        if digest != picture_digest(iso_path, pictures.protected, image_hash=image_hash, progress=hash_progress):
             raise ValueError("The mixed image changed protected picture bytes during composition.")
+        extra["sha256"] = image_hash.hexdigest()
         extra.update(kind="Mixed DVD-R", target_text=f"{len(parts)} holograms and {len(pictures.boxes)} pictures",
                      background="Dark filler outside protected pictures and patch frames, except parity steering rows.",
                      picture_boxes_mm=pictures.boxes, picture_sha256=digest)
-    say("hashing the image ...")
-    extra["sha256"] = iso.file_sha256(iso_path, progress=lambda done, n: at(
-        "hash", f"Checking the image (SHA-256): {done / 1e9:.2f} / {n / 1e9:.2f} GB", done / n))
+    else:
+        extra["sha256"] = iso.file_sha256(iso_path, progress=hash_progress)
     meta = write_sidecar(sidecar or iso_path + ".json", parts, preset, total, extra,
                          base=os.path.dirname(os.path.abspath(iso_path)))
     say(f"sha256 {extra['sha256']}")

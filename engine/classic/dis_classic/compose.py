@@ -99,7 +99,7 @@ def compose_canvas(rgba: np.ndarray, placement: Placement, canvas_radius_mm: flo
     Returns straight RGBA ``(size, size, 4)``."""
     canvas, _ = _render_layer(rgba, placement, canvas_radius_mm, size, clipped=False)
     if placement.background == "transparent":
-        return np.asarray(canvas.convert("RGBA"), dtype=np.uint8).copy()
+        return np.asarray(canvas.convert("RGBA"), dtype=np.uint8)
     premultiplied = np.asarray(canvas, dtype=np.uint8).copy()
     if placement.background == "white":
         inverse_alpha = (255 - premultiplied[..., 3]).astype(np.uint16)

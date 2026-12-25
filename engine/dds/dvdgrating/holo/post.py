@@ -842,15 +842,17 @@ def frames_as_written(frames, levels, frames_rel, steered=False):
     own code words from state 1 (channel.FastEfm), up to the frame's flip? Returns (same, differ)."""
     from .channel import FastEfm
     fast = FastEfm(np)
+    indices = np.asarray(list(frames_rel), dtype=np.intp)
+    planned = fast.encode(frames[indices], CATEGORY_OF[indices % FRAMES_PER_SECTOR], np.ones(indices.size, bool))
     same = differ = 0
-    for i in frames_rel:
+    for i, encoded in zip(indices, planned):
         k = int(i % FRAMES_PER_SECTOR)
         span = compared_span(k, steered)
         if span is None:
             continue
         a, b = span
         got = levels[i, 32 + 16 * a:32 + 16 * b]
-        mine = fast.encode(frames[i][None], np.array([CATEGORY_OF[k]]), np.ones(1, dtype=bool))[0, 32 + 16 * a:32 + 16 * b]
+        mine = encoded[32 + 16 * a:32 + 16 * b]
         if np.array_equal(got, mine) or np.array_equal(got, -mine):
             same += 1
         else:

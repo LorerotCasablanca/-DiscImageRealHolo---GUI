@@ -12,7 +12,7 @@ value there (realholo.media), and with it another IED, EDC and parity: sector_in
 import numpy as np
 
 from dvdgrating import dvd_chain as dc
-from dvdgrating.holo.channel import CATEGORY_OF, FastEfm, FRAMES_PER_SECTOR
+from dvdgrating.holo.channel import CATEGORY_OF, FastEfm, FRAME_BITS, FRAMES_PER_SECTOR
 
 try:
     import cupy as cp
@@ -178,14 +178,20 @@ class IsoReader:
         return out
 
 
-def levels_of_frames(reader, f, seed=7):
+def levels_of_frames(reader, f, seed=7, *, selected=None):
     """Channel levels (n, 1488) int8 on the card of global sync frames f (increasing), as the burner writes them
     (up to the recorder's own choices: random start level per frame, main table for unsafe bytes)."""
     f = np.asarray(f, dtype=np.int64)
+    # Draw before filtering: skipping turns must not change any retained frame's starting sign.
+    rng = np.random.default_rng([seed, int(f[0]) if f.size else 0])
+    land = rng.random(f.size) < 0.5
+    if selected is not None:
+        f, land = f[selected], land[selected]
+    if not f.size:
+        return cp.empty((0, FRAME_BITS), dtype=cp.int8)
     blk = f // (16 * FRAMES_PER_SECTOR)
     ub, inv = np.unique(blk, return_inverse=True)
     pay = reader.blocks(ub)
     rec = recording_frames(pay, ub * 16 + reader.psn_offset, reader.sector_info)   # (nb, 416, 91)
     fb = rec[cp.asarray(inv), cp.asarray(f - blk * 16 * FRAMES_PER_SECTOR)]
-    rng = np.random.default_rng([seed, int(f[0]) if f.size else 0])
-    return frame_levels(fb, f % FRAMES_PER_SECTOR, rng.random(f.size) < 0.5)
+    return frame_levels(fb, f % FRAMES_PER_SECTOR, land)

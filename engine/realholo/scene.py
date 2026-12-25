@@ -54,11 +54,11 @@ def _ch(spec, ch):
 
 
 @dr.syntax
-def _coherent(scene, sampler, ray0, ctx, ch, max_delta):
+def _coherent(scene, sampler, ray0, ctx, ch, max_delta, enabled=True):
     """Follow delta lobes accumulating the optical path until the first non-delta lobe (binpath.tracer)."""
     n = dr.width(ray0.d)
     ray = mi.Ray3f(ray0)
-    active = dr.full(mi.Bool, True, n)
+    active = dr.full(mi.Bool, True, n) & enabled
     found = dr.full(mi.Bool, False, n)
     opl = dr.zeros(mi.Float, n)
     eta = dr.full(mi.Float, 1.0, n)
@@ -318,9 +318,10 @@ def candidates(scene, m, design, P_probe_d, eyes_x, spp=4, max_delta=8, d_max=No
 
 
 def evaluate(scene, m, design, P_d, eyes_x, spp=16, n_amp=1, max_bounces=6, max_delta=8, channel="r", seed=2,
-             say=print, progress=None):
+             say=print, progress=None, *, support=None):
     """(L, V) (N, K): radiance of every point towards every eye and the share of its paths that see it.
-    progress(done, K), if supplied, is called after every eye position."""
+    progress(done, K), if supplied, is called after every eye position. A false support entry blocks that ray
+    without renumbering the sampler lanes of other candidates."""
     D = design.eye_distance_mm
     ch = CHANNELS[channel]
     integrator = mi.load_dict({"type": "path", "max_depth": int(max_bounces), "hide_emitters": True})
@@ -336,29 +337,34 @@ def evaluate(scene, m, design, P_d, eyes_x, spp=16, n_amp=1, max_bounces=6, max_
     t0 = time.time()
     for k, xe in enumerate(eyes_x):
         E_d = np.array([xe, 0.0, D])
-        E_w = m.design_to_world(E_d[None, :])
+        E_w = m.design_to_world(E_d[None, :])[0]
+        origin = _vec(mi.Point3f, E_w[None, :])
         for a in range(0, N, per):
             b = min(N, a + per)
+            active = tol_lat[a:b] > 0
+            if support is not None:
+                active &= support[a:b, k]
+            if not active.any():
+                continue
             dirs = P_w[a:b] - E_w
-            dirs /= np.linalg.norm(dirs, axis=1, keepdims=True)
-            dirs = np.repeat(dirs, spp, axis=0)
-            o = np.repeat(E_w, len(dirs), axis=0)
-            sampler = _sampler(seed * 15485863 + k * 7919 + a, len(dirs))
-            found, opl, beta, si, wo, pdf = _coherent(scene, sampler, mi.Ray3f(_vec(mi.Point3f, o), _vec(mi.Vector3f, dirs)),
-                                                      ctx, ch, max_delta)
-            Q = m.world_to_design(o + np.array(opl, dtype=np.float64)[:, None] * dirs)
-            Pr = np.repeat(P_d[a:b], spp, axis=0)
-            u = Pr - E_d
-            u /= np.linalg.norm(u, axis=1, keepdims=True)
-            delta = Q - Pr
-            along = (delta * u).sum(1)
-            lat = np.linalg.norm(delta - along[:, None] * u, axis=1)
-            match = (np.array(found).astype(bool) & (lat < np.repeat(tol_lat[a:b], spp))
-                     & (np.abs(along) < np.repeat(tol_along[a:b], spp)))
-            amp = _incoherent(scene, sampler, si, found & mi.Bool(match), wo, pdf, smooth, integrator, int(n_amp), ch)
-            rad = np.array(beta, dtype=np.float64) * np.array(amp, dtype=np.float64) * match
-            L[a:b, k] = np.maximum(rad.reshape(b - a, spp).mean(1), 0.0)
-            V[a:b, k] = match.reshape(b - a, spp).mean(1)
+            distance = np.linalg.norm(dirs, axis=1)
+            dirs /= distance[:, None]
+            ray = mi.Ray3f(origin, dr.repeat(_vec(mi.Vector3f, dirs), spp))
+            sampler = _sampler(seed * 15485863 + k * 7919 + a, (b - a) * spp)
+            enabled = True if active.all() else dr.repeat(mi.Bool(active), spp)
+            found, opl, beta, si, wo, pdf = _coherent(scene, sampler, ray, ctx, ch, max_delta, enabled)
+            # SceneMap is affine: Q = E_d + (P_d - E_d) * opl / distance. The transverse
+            # residual is zero, even with depth compression. Convert the along tolerance to world units.
+            tol = tol_along[a:b] * distance / np.linalg.norm(P_d[a:b] - E_d, axis=1)
+            match = found & (dr.abs(mi.Float64(opl) - dr.repeat(mi.Float64(distance), spp))
+                             < dr.repeat(mi.Float64(tol), spp))
+            amp = _incoherent(scene, sampler, si, match, wo, pdf, smooth, integrator, int(n_amp), ch)
+            rad = dr.select(match, mi.Float64(beta) * mi.Float64(amp), 0.0)
+            light = dr.block_sum(rad, spp) / spp
+            visible = dr.block_sum(mi.Float64(match), spp) / spp
+            dr.eval(light, visible)
+            L[a:b, k] = np.maximum(np.asarray(light), 0.0)
+            V[a:b, k] = np.asarray(visible)
             del found, opl, beta, si, wo, pdf, amp, sampler
         if k == 0 or (k + 1) % max(1, K // 4) == 0 or k + 1 == K:
             say(f"  eye {k + 1}/{K} ({xe:+.1f} mm): {time.time() - t0:.0f} s")
@@ -560,17 +566,16 @@ def trace_window(path, design, preset, band, opt=None, mm_per_unit=1000.0, say=p
     say(f"scene {os.path.basename(str(path))}: {len(cand)} candidates through the window from {len(order)} eyes, depth "
         f"{d_c.min():.1f}..{d_c.max():.1f} mm ({time.time() - t0:.1f} s)")
     t2 = time.time()
-    L, V = evaluate(scene, m, design, cand, eyes, opt.spp, opt.n_amp, opt.max_bounces, opt.max_delta, opt.channel,
-                    seed=opt.seed + 1, say=say)
     eta = window.support(design, preset, band, cand[:, 0], d_c, ycr_c, eyes)
     open_ = eta > 0
+    L, V = evaluate(scene, m, design, cand, eyes, opt.spp, opt.n_amp, opt.max_bounces, opt.max_delta, opt.channel,
+                    seed=opt.seed + 1, say=say, support=open_)
     # a candidate that an earlier sampling eye sees through the window is a second copy of a point already there
     dup = np.zeros(len(cand), dtype=bool)
     for r in range(1, len(order)):
         mine = src == r
         earlier = np.array([order[q] for q in range(r)])
-        dup[mine] = ((V[mine][:, earlier] >= 0.5) & open_[mine][:, earlier]).any(axis=1)
-    L = L * open_
+        dup[mine] = (V[mine][:, earlier] >= 0.5).any(axis=1)
     lmax = L.max(axis=1)
     lit = lmax > 0
     clip = float(np.percentile(lmax[lit], opt.clip_percentile)) if lit.any() else 1.0

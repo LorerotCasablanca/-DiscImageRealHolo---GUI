@@ -1,19 +1,21 @@
 import base64
+import gc
 import json
 import sys
 import threading
 import time
 import urllib.error
+import weakref
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
-from PySide6.QtCore import QObject, Qt, Signal
+from PySide6.QtCore import QCoreApplication, QEvent, QObject, Qt, Signal
 from PySide6.QtGui import QPalette
 from PySide6.QtWidgets import QApplication, QDockWidget, QMessageBox, QPushButton
 
 from discholo.assistant import docs_context, imagegen, ollama_client
-from discholo.tasks import WorkerTask
+from discholo.tasks import WorkerTask, run_in_thread
 from discholo.ui.assistant_docks import ChatDock, ImageDock, SetupDialog
 from discholo.ui.main_window import MainWindow
 
@@ -179,6 +181,40 @@ def test_worker_task_can_split_progress_bars_redrawn_with_carriage_returns(app):
         task.start()
         pump(app, lambda: finished)
         assert [ln for ln in lines if not ln.startswith("> ")] == expected
+
+
+def test_finished_tasks_and_thread_calls_are_released(app, tmp_path):
+    """Each outcome frees the task and its process; a task its caller dropped still runs to the end, and a parent
+    that only the task's handler keeps alive is freed with it."""
+    commands = {"done": [sys.executable, "-c", "pass"], "failed": [sys.executable, "-c", "raise SystemExit(3)"],
+                "cancelled": [sys.executable, "-c", "import time; time.sleep(30)"],
+                "not started": [str(tmp_path / "missing.exe")],
+                "dropped": [sys.executable, "-c", "import time; time.sleep(0.5)"],
+                "owned": [sys.executable, "-c", "pass"]}
+    outcome, refs = {}, []
+    for name, command in commands.items():
+        owner = QObject() if name == "owned" else None
+        task = WorkerTask(command, parent=owner)
+        task.finished.connect(lambda status, msg, name=name, owner=owner: outcome.__setitem__(name, status))
+        refs += [weakref.ref(o) for o in (task, task.proc, owner) if o is not None]
+        task.start()
+        if name == "cancelled":
+            assert task.proc.waitForStarted(5000)
+            task.cancel()
+        del task, owner
+    gc.collect()
+    got = []
+    for fn in (lambda: 7, lambda: 1 / 0):
+        refs.append(weakref.ref(run_in_thread(fn, on_done=got.append, on_error=lambda msg, tb: got.append(msg))))
+    pump(app, lambda: len(outcome) == len(commands) and len(got) == 2)
+    assert outcome == {"done": "done", "failed": "failed", "cancelled": "cancelled", "not started": "failed",
+                       "dropped": "done", "owned": "done"}
+    assert sorted(got, key=str) == [7, "division by zero"]
+    for _ in range(3):
+        app.processEvents()
+        QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+        gc.collect()
+    assert [r for r in refs if r() is not None] == []
 
 
 class FakeClient(QObject):

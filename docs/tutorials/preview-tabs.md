@@ -16,7 +16,7 @@ Available for 3D scene hologram effects. Arrange the meshes relative to the disc
 
 ## Target: is the input correct?
 
-In picture modes, select a row to inspect that original image. For a hologram, use **Preview target** to generate the intended views or target map.
+In picture modes, select a row to inspect a scaled preview. The worker reads the original files for export. For a hologram, use **Preview target** to generate the intended views or target map.
 
 **Example:** in a stereo pair, select the first row and confirm it is the left-eye photo. If it is the right-eye photo, reorder the list rather than rotating the disc.
 
@@ -29,6 +29,8 @@ This hologram tab shows the engine's set-up drawing when the chosen effect provi
 ## Simulated result: what might I see?
 
 For pictures, press **Preview result**. For holograms, compute first: leave automatic simulation enabled, or use **Simulate result...** with a completed job. Left/right images are predicted views, not two designs to print.
+
+The simulator shares each batch of encoded frames across eye positions and wavelengths. For whole-disc simulations, progress covers all eyes together. Each eye's `seconds` in the report is the shared rendering time, not a separate duration to add to the others.
 
 **Example:** a cube can look sharp in **Target** yet dim in **Simulated result**. Check the light settings and viewing position before increasing the iteration count. After editing a design, generate a fresh result; an older job does not change.
 

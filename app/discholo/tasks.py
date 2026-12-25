@@ -63,10 +63,13 @@ class WorkerTask(QObject):
             for k, v in env.items():
                 qenv.insert(k, str(v))
             self.proc.setProcessEnvironment(qenv)
+        # The lambdas keep a running task alive even when its caller drops it; _release frees it when it ends.
         self.proc.readyReadStandardOutput.connect(lambda: self._read("out"))
         self.proc.readyReadStandardError.connect(lambda: self._read("err"))
         self.proc.finished.connect(self._done)
         self.proc.errorOccurred.connect(self._error)
+        # Every outcome emits finished once. Qt deletes the task and its process after the handlers return.
+        self.finished.connect(self._release)
 
     @property
     def running(self):
@@ -88,6 +91,12 @@ class WorkerTask(QObject):
             self.log.emit("Finish requested: the worker completes the current step, then writes and checks the result.")
 
     # -- internals
+    def _release(self, *_):
+        # Deleting the task drops its handlers. If one of them held the last reference to the parent, the parent
+        # is deleted too and must not delete the task a second time.
+        self.setParent(None)
+        self.deleteLater()
+
     def _read(self, which):
         data = self.proc.readAllStandardOutput() if which == "out" else self.proc.readAllStandardError()
         buf = self._buf[which] + bytes(data)
@@ -194,6 +203,7 @@ def run_in_thread(fn, *args, on_done=None, on_error=None, with_progress=None, **
     _alive.add(sig)
 
     def release(*_):
+        sig.deleteLater()
         QTimer.singleShot(0, lambda: _alive.discard(sig))
 
     if on_done:

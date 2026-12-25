@@ -182,6 +182,7 @@ class WireEngine(Patch):
         rng = np.random.default_rng(seed)
         tab = cprime.Tables()
         efm = FastEfm(cp)
+        dark_plan = cp.asarray(DARK_PLAN)
         d = self.design
         ex_lo, ex_hi = d.eyebox_rel
         phi = rng.uniform(-np.pi, np.pi, max(self.n_pairs, 1)).astype(np.float32)
@@ -219,10 +220,10 @@ class WireEngine(Patch):
                 lit = cp.where(P > 0, cp.float32(2.0), cp.float32(-1.0))       # a bit is lit where a wire's fringes are
                 del P
                 tgt, mode, forced, _ = cprime.frame_inputs(self, H, lit, self.f[idx], self.r[idx], self.th[idx],
-                                                           self.turn[idx], 0.0, po=True, t_mm=self.t_mm)
-                del H, lit
-                lit_bytes += int((mode == 1).sum())
-                data, _ = cprime.search(tab, tgt, mode, forced, dark=cp.asarray(DARK_PLAN[kind]))
+                                                           self.turn[idx], 0.0, po=True, t_mm=self.t_mm, geometry=g)
+                del H, lit, _
+                lit_bytes += (mode == 1).sum()
+                data, _ = cprime.search(tab, tgt, mode, forced, dark=dark_plan[cp.asarray(kind)])
                 del tgt, mode, forced
                 lev = efm.encode(data, CATEGORY_OF[kind], np.ones(b - a, dtype=bool))
                 p0, p1 = int(pstart[a]), int(pstart[b])
@@ -242,7 +243,7 @@ class WireEngine(Patch):
                    "stretches_below_80pct": float((light[free] < 0.8 * level).mean()),
                    "level": level, "mean_share_of_lit_turns": float(np.average(q[free], weights=self.bin_len[free])),
                    "light_per_lit_frame": float(energy.sum() / max(nF * kernels.FRAME_BITS, 1)),
-                   "lit_frames": nF, "lit_bytes": lit_bytes, "active_pairs": n,
+                   "lit_frames": nF, "lit_bytes": int(lit_bytes), "active_pairs": n,
                    "pairs_per_lit_frame": round(n / max(nF, 1), 3), "seconds": round(time.time() - t_it, 1)}
             history.append(rec)
             self.say(f"pass {it} ({'RS' if it == 0 else 'WGS'}): stretches cv {rec['cv_stretches']:.3f}, "

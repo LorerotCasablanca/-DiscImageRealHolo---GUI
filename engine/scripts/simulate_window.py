@@ -154,36 +154,40 @@ def main():
     out = {"iso": os.path.basename(a.iso), "box_mm": [x0, x1, y0, y1], "pixel_mm": px, "tile_mm": a.tile, "eyes": {}}
     print(f"image {nx} x {ny}, {(tx.size - 1) * (ty.size - 1)} tiles, eyes {eyes}")
     index = FrameIndex(spiral, preset, (x0, x1, y0, y1), a.tile) if (tx.size - 1) * (ty.size - 1) > 8 else None
-    images = {}
-    for ex in eyes:
-        t1 = time.time()
-        X = ex + (cloud["x"] - ex) * D / (D + cloud["d"])
-        img = np.zeros((ny, nx))
-        frames = tiles = 0
-        nxt = 0.1
-        for j in range(ty.size - 1):
-            for i in range(tx.size - 1):
-                box = (tx[i], tx[i + 1], ty[j], ty[j + 1])
-                cols = np.flatnonzero((xa >= box[0]) & (xa < box[1]))
-                rows = np.flatnonzero((ya >= box[2]) & (ya < box[3]))
-                f = index.query(box) if index else frames_in_box(spiral, preset, box)
-                if f.size == 0 or cols.size == 0 or rows.size == 0:
-                    continue
-                here = (X >= box[0]) & (X <= box[1]) & (cloud["ycr"] >= box[2]) & (cloud["ycr"] <= box[3])
-                focus = float(np.median(cloud["d"][here])) if here.any() else float(np.median(cloud["d"]))
-                r, th = spiral.locate(f.astype(np.float64) * FRAME_BITS * t_mm)
-                eye = Eye2D(d, r, th, t_mm, table=TABLE)
-                w, h = box[1] - box[0], box[3] - box[2]
-                gx, gy, _ = pupil_grid(d, (w + 2 * MARGIN_MM, h + 2 * MARGIN_MM), (w, h))
-                U = eye.pupil_field(lambda p, q: levels_of_frames(reader, f[p:q]), ex, gx, gy)
+    t1 = time.time()
+    projected = [ex + (cloud["x"] - ex) * D / (D + cloud["d"]) for ex in eyes]
+    default_focus = float(np.median(cloud["d"]))
+    simulated = [np.zeros((ny, nx)) for ex in eyes]
+    frames = tiles = 0
+    nxt = 0.1
+    for j in range(ty.size - 1):
+        rows = np.flatnonzero((ya >= ty[j]) & (ya < ty[j + 1]))
+        in_row = (cloud["ycr"] >= ty[j]) & (cloud["ycr"] <= ty[j + 1])
+        for i in range(tx.size - 1):
+            box = (tx[i], tx[i + 1], ty[j], ty[j + 1])
+            cols = np.flatnonzero((xa >= box[0]) & (xa < box[1]))
+            f = index.query(box) if index else frames_in_box(spiral, preset, box)
+            if f.size == 0 or cols.size == 0 or rows.size == 0:
+                continue
+            r, th = spiral.locate(f.astype(np.float64) * FRAME_BITS * t_mm)
+            eye = Eye2D(d, r, th, t_mm, table=TABLE)
+            w, h = box[1] - box[0], box[3] - box[2]
+            gx, gy, _ = pupil_grid(d, (w + 2 * MARGIN_MM, h + 2 * MARGIN_MM), (w, h))
+            fields = eye.pupil_fields(lambda p, q: levels_of_frames(reader, f[p:q]), eyes, gx, gy)
+            for ex, X, U, img in zip(eyes, projected, fields, simulated):
+                here = in_row & (X >= box[0]) & (X <= box[1])
+                focus = float(np.median(cloud["d"][here])) if here.any() else default_focus
                 img[np.ix_(rows, cols)] = eye.retina(U, gx, gy, ex, focus, xa[cols], ya[rows])
-                frames += int(f.size)
-                tiles += 1
-            done = (j + 1) / (ty.size - 1)
-            if done >= nxt:
-                el = time.time() - t1
-                print(f"  eye {ex:+.1f} mm: {100 * done:.0f} %, {el:.0f} s (about {el / done - el:.0f} s to go)")
-                nxt = np.floor(done * 10 + 1) / 10
+            frames += int(f.size)
+            tiles += 1
+        done = (j + 1) / (ty.size - 1)
+        if done >= nxt:
+            el = time.time() - t1
+            print(f"  all eyes: {100 * done:.0f} %, {el:.0f} s (about {el / done - el:.0f} s to go)")
+            nxt = np.floor(done * 10 + 1) / 10
+    render_seconds = round(time.time() - t1, 1)
+    images = {}
+    for ex, img in zip(eyes, simulated):
         ref = ideal(view, ex, ((xa[0], xa[-1]), (ya[-1], ya[0])), nx, ny, blur_px=max(1.0, 0.09 / px))
         m = {}
         if ref.max() > 0:
@@ -194,7 +198,7 @@ def main():
             m = {"correlation": round(float(np.corrcoef(sm.ravel(), rf.ravel())[0, 1]), 3),
                  "scene_to_dark": round(float(sm[on].mean() / max(sm[off & (sm > 0)].mean(), 1e-30)), 1) if (off & (sm > 0)).any() else None,
                  "grain_on_the_scene": round(float(sm[on].std() / sm[on].mean()), 3)}
-        out["eyes"][f"{ex:+.1f}"] = {"tiles": tiles, "frames": frames, "seconds": round(time.time() - t1, 1), **m}
+        out["eyes"][f"{ex:+.1f}"] = {"tiles": tiles, "frames": frames, "seconds": render_seconds, **m}
         print(f"  eye {ex:+.1f} mm: {tiles} tiles, {frames} sync frames, correlation with the target "
               f"{m.get('correlation', float('nan'))}, {time.time() - t1:.0f} s")
         images[ex] = (img, ref)

@@ -3,6 +3,7 @@ check that no two patches share a sync frame (realholo.multi).
 
     python -m pytest tests/test_multi_disc.py
 """
+import hashlib
 import os
 import sys
 from types import SimpleNamespace
@@ -88,6 +89,39 @@ def test_mixed_picture_keeps_payload_bytes_and_steering_out_of_its_frames(tmp_pa
     raw.tofile(base)
     with base.open("rb") as pictures.dds, pytest.raises(ValueError, match="outside"):
         multi.write_iso(iso, [patch], preset, 512, pictures=pictures)
+
+
+def test_mixed_hashes_the_steered_image_and_rejects_changed_picture_bytes(tmp_path, monkeypatch):
+    from dvdgrating.geometry import DiscPreset
+
+    preset = DiscPreset("tiny", 24, 58, 512)
+    boxes = [(-5, 5, 30, 50)]
+    patch = part("patch", [0, 24])
+    patch.meta.update(frames=2, patch_lba=[0, 1], box_canvas_mm=[-1, 1, 23, 25])
+    monkeypatch.setattr(multi.iso, "SECTORS_PER_WRITE", 111)
+    path = tmp_path / "mixed.iso"
+    before = []
+
+    def stage(name, text, fraction):
+        if name == "steer" and fraction == 0 and not before:
+            before.append(hashlib.sha256(path.read_bytes()).hexdigest())
+
+    pictures = multi.Pictures(preset, boxes)
+    meta = multi.compose(str(path), [patch], preset, pictures=pictures, stage=stage)
+    assert before[0] != meta["sha256"] == hashlib.sha256(path.read_bytes()).hexdigest()
+    mask = multi.payload_mask(pictures.protected, 0, preset.total_sectors)
+    payload = np.fromfile(path, np.uint8).reshape(-1, 2048)
+    assert meta["picture_sha256"] == hashlib.sha256(payload[mask]).hexdigest()
+
+    def corrupt(name, text, fraction):
+        if name == "steer" and fraction == 1:
+            with path.open("r+b") as fh:
+                offset = int(np.flatnonzero(mask)[0])
+                fh.seek(offset)
+                fh.write(bytes([int(payload.flat[offset]) ^ 1]))
+
+    with pytest.raises(ValueError, match="changed protected picture bytes"):
+        multi.compose(str(path), [patch], preset, pictures=multi.Pictures(preset, boxes), stage=corrupt)
 
 
 def test_clipping_keeps_frame_geometry_aligned_and_rejects_full_coverage():

@@ -11,6 +11,10 @@ needs (scrambled bytes 0xA5 / 0x92, EFMPlus channel offsets, scrambler seeds, th
 recipe) are re-derived in code from the same algorithms. The output was checked to be byte-identical to
 DIS 1.5.0 (see `WORKER.md`, "Fidelity").
 
+Local performance changes (2026-12-25): `dis_classic/compose.py`, `raster.py` and `preview.py` reduce
+pixel copies, reuse geometry buffers, accumulate only occupied samples and render large previews in strips.
+The recording geometry, tone mapping and output resolution are unchanged.
+
 ## Module provenance
 
 | Python module | Derived from (DIS 1.5.0, paths under `src/`) |

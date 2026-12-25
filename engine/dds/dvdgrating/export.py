@@ -126,10 +126,11 @@ def file_sha256(path, chunk=1 << 24):
 def export_layout(out, pictures, notes, preset, spiral, calibration, stale, t0=None, *, disc=None,
                   background=OFF_BYTE, stop_after_pictures=False, dry_run=False, jobs=0, eye_distance=500.0,
                   eye_sep=65.0, how_to_view=None, extra=None, progress=None, say=None, hash_iso=False, writing=None,
-                  log=None, views_cache=None, stage=None, layout_md=True, steps_before=None):
+                  log=None, views_cache=None, stage=None, layout_md=True, steps_before=None, intermediate=False):
     """Lay the built pictures out, write the layout files and previews and, unless dry_run, the ISO.
 
     layout_md: also write <name>_layout.md, the layout described for a developer.
+    intermediate: the mixed worker only consumes the ISO; omit the layout, cell archive and PNGs.
     how_to_view: Markdown lines for the layout file's last part (default: the text for a two-view disc).
     extra: more entries for <name>_layout.json. progress(done_blocks, all_blocks): called while
     the ISO is written (default: a line every 20 s). say(text): where the progress lines go (default: print): short
@@ -219,35 +220,37 @@ def export_layout(out, pictures, notes, preset, spiral, calibration, stale, t0=N
             layout.save_cells(base + "_cells.npz")
         except BaseException as e:                         # (raised again where it is waited for)
             saving["error"] = e
-    saver = threading.Thread(target=save_cells, name="save_cells", daemon=True)
-    saver.start()
-    arranging(0.5)
-    u_green = {f"0x{c:02X}": 0.55 / (carriers.line_spectrum([c])[0][0] * T_UM) for c in used}
-    string_rows = []
-    for g, (n, v, o, s) in zip(layout.groups, layout.string_views):
-        amp = [x.amplitude for x in g.strings]
-        string_rows.append({"picture": pictures[n].name, "view": v + 1, "overlay_slot": None if o < 0 else s + 1,
-                            "period_bits": g.period_bits, "period_um": g.period_bits * T_UM,
-                            "u_for_550nm": 0.55 / (g.period_bits * T_UM), "variants": len(g.strings),
-                            "period_factor": [min(x.period_bits for x in g.strings) / g.period_bits,
-                                              max(x.period_bits for x in g.strings) / g.period_bits],
-                            "amplitude_of_ideal": [min(amp), max(amp)],
-                            "bad_prefix_lengths": max(len(x.bad_lengths) for x in g.strings)})
-    meta = {"iso": os.path.basename(out), "disc": disc, "preset": preset.id, "calibration": calibration,
-            "geometry": preset_to_meta(preset), "calibration_differs_from_newest": bool(stale),
-            "channel_bit_nm": preset.channel_bit_nm,
-            "pitch_um": spiral.p0_mm * 1e3, "psn_offset": preset.psn_offset, "total_sectors": int(total),
-            "full_capacity": bool(total == preset.total_sectors), "recorded_to_mm": r_out, "eye_distance_mm": eye_distance, "eye_sep_mm": eye_sep,
-            "carriers": {f"0x{c:02X}": carriers.describe(c) for c in used}, "u_for_550nm": u_green,
-            "string_carriers": string_rows, "dry_run": bool(dry_run),
-            "switch_warnings": problems, "notes": notes, "layout": layout.to_json(),
-            "cells_sha256": _levels_sha256(pictures), "image_rules": IMAGE_RULES}
-    if extra:
-        meta.update(extra)
-    arranging(0.6)
-    write_previews(base, layout, preset, r_out)
+    meta = {}
+    if not intermediate:
+        saver = threading.Thread(target=save_cells, name="save_cells", daemon=True)
+        saver.start()
+        arranging(0.5)
+        u_green = {f"0x{c:02X}": 0.55 / (carriers.line_spectrum([c])[0][0] * T_UM) for c in used}
+        string_rows = []
+        for g, (n, v, o, s) in zip(layout.groups, layout.string_views):
+            amp = [x.amplitude for x in g.strings]
+            string_rows.append({"picture": pictures[n].name, "view": v + 1, "overlay_slot": None if o < 0 else s + 1,
+                                "period_bits": g.period_bits, "period_um": g.period_bits * T_UM,
+                                "u_for_550nm": 0.55 / (g.period_bits * T_UM), "variants": len(g.strings),
+                                "period_factor": [min(x.period_bits for x in g.strings) / g.period_bits,
+                                                  max(x.period_bits for x in g.strings) / g.period_bits],
+                                "amplitude_of_ideal": [min(amp), max(amp)],
+                                "bad_prefix_lengths": max(len(x.bad_lengths) for x in g.strings)})
+        meta = {"iso": os.path.basename(out), "disc": disc, "preset": preset.id, "calibration": calibration,
+                "geometry": preset_to_meta(preset), "calibration_differs_from_newest": bool(stale),
+                "channel_bit_nm": preset.channel_bit_nm,
+                "pitch_um": spiral.p0_mm * 1e3, "psn_offset": preset.psn_offset, "total_sectors": int(total),
+                "full_capacity": bool(total == preset.total_sectors), "recorded_to_mm": r_out, "eye_distance_mm": eye_distance, "eye_sep_mm": eye_sep,
+                "carriers": {f"0x{c:02X}": carriers.describe(c) for c in used}, "u_for_550nm": u_green,
+                "string_carriers": string_rows, "dry_run": bool(dry_run),
+                "switch_warnings": problems, "notes": notes, "layout": layout.to_json(),
+                "cells_sha256": _levels_sha256(pictures), "image_rules": IMAGE_RULES}
+        if extra:
+            meta.update(extra)
+        arranging(0.6)
+        write_previews(base, layout, preset, r_out)
     arranging(1.0)
-    if layout_md:
+    if layout_md and not intermediate:
         write_layout_md(base + "_layout.md", meta, layout, notes, how_to_view)
 
     if not dry_run:
@@ -347,6 +350,8 @@ def export_layout(out, pictures, notes, preset, spiral, calibration, stale, t0=N
         if hash_iso:
             meta["iso_sha256"] = file_sha256(out)
             log(f"SHA-256 {meta['iso_sha256']}")
+    if intermediate:
+        return {**meta, "layout_object": layout, "layout_path": None}
     saver.join()
     if saving.get("error") is not None:
         raise saving["error"]

@@ -131,13 +131,16 @@ def _run(job, preview, validate, cleanup):
         raise ValueError("Not enough free disk space for the disc image.")
     previews = folder / (name + ".previews")
     previews.mkdir(exist_ok=True)
+    simulated = previews / "simulated.png"
+    result["previews"] = {"simulated": str(simulated)}
     pairs = []
-    for i, item in enumerate(pictures):
-        fraction = (1 if preview else 0.05) * i / len(pictures)
-        print(f"@progress {fraction:.3f} Simulating picture {i+1} of {len(pictures)}", flush=True)
+    cache = {}
+
+    def simulate(i, built=None):
+        item = pictures[i]
         params = item["parameters"]
         eyes = pj.preview(project, i, turn=params.get("turn_deg", 0), tilt=params.get("tilt_deg", 0), size=320,
-                          ring=(cal.inner_mm, cal.outer_mm))
+                          built=built, cache=cache, ring=(cal.inner_mm, cal.outer_mm))
         left, right = (Image.fromarray(eyes[key]) for key in ("left", "right"))
         top = 24 if mixed else 0
         pair = Image.new("RGB", (left.width + right.width, top + left.height))
@@ -145,28 +148,37 @@ def _run(job, preview, validate, cleanup):
             ImageDraw.Draw(pair).text((6, 5), f"{i+1}. {item['effect']} / {len(item['inputs'])} images - left | right")
         pair.paste(left, (0, top)); pair.paste(right, (left.width, top))
         pairs.append(pair)
-    simulated = previews / "simulated.png"
-    sheet = Image.new("RGB", (max(p.width for p in pairs), sum(p.height for p in pairs)))
-    y = 0
-    for pair in pairs:
-        sheet.paste(pair, (0, y))
-        y += pair.height
-    sheet.save(simulated)
-    result["previews"] = {"simulated": str(simulated)}
+        if len(pairs) == len(pictures):
+            if len(pairs) == 1:
+                pair.save(simulated)
+            else:
+                sheet = Image.new("RGB", (max(p.width for p in pairs), sum(p.height for p in pairs)))
+                y = 0
+                for row in pairs:
+                    sheet.paste(row, (0, y))
+                    y += row.height
+                sheet.save(simulated)
+            pairs.clear()
+            cache.clear()
+
     if preview:
+        for i in range(len(pictures)):
+            print(f"@progress {i / len(pictures):.3f} Simulating picture {i+1} of {len(pictures)}", flush=True)
+            simulate(i)
         return result
 
     def stage(text, fraction):
         match = re.match(r"Step (\d+)/(\d+)", text)
         done = (int(match[1]) - 1 + fraction) / int(match[2]) if match else fraction
-        print(f"@progress {0.05 + 0.94 * done:.3f} {text}", flush=True)
+        print(f"@progress {0.99 * done:.3f} {text}", flush=True)
 
     with tempfile.TemporaryDirectory(prefix=".dds-", dir=folder) as temp:
         stage_iso = Path(temp) / iso.name
-        exported = pj.export(project, str(stage_iso), preset=(cal, job["calibration"], False), stage=stage)
+        exported = pj.export(project, str(stage_iso), preset=(cal, job["calibration"], False), stage=stage,
+                             validated_issues=issues, on_picture=simulate, intermediate=mixed)
         size = stage_iso.stat().st_size
         digest = exported["sha256"]
-        if size != cal.total_sectors * 2048 or not re.fullmatch(r"[a-fA-F0-9]{64}", digest or ""):
+        if size != cal.total_sectors * 2048 or (not mixed and not re.fullmatch(r"[a-fA-F0-9]{64}", digest or "")):
             raise ValueError("The DDS export did not produce the expected full disc image and checksum.")
         if mixed:
             # Private intermediate for the mixed worker. Never publish a burnable sidecar for this image.
@@ -210,6 +222,8 @@ def main():
         cache = Path(os.environ.get("DISCHOLO_USER_DIR") or Path(os.environ["LOCALAPPDATA"]) / "DiscImageRealHolo")
         cache.mkdir(parents=True, exist_ok=True)
         os.environ["DDS_STRINGS_CACHE"] = str(cache / "string_carriers.json")
+        from dvdgrating import viewing
+        viewing.PSD_FILE = str(cache / "random_data_psd.npz")
         result = run(json.loads(args.job.read_text(encoding="utf-8-sig")), args.preview, args.validate)
         print("@result " + json.dumps(result), flush=True)
     except Exception as exc:

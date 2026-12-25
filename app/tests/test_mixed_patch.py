@@ -123,6 +123,38 @@ def test_mixed_photo_gpu_writes_the_same_bytes_as_the_cpu(tmp_path, monkeypatch,
     assert picture.painted == reference.painted > 0
 
 
+def test_mixed_disc_writes_photos_with_the_parallel_renderer(tmp_path, monkeypatch):
+    from realholo import multi
+    from realholo.config import Design
+
+    preset = DiscPreset("tiny", 24, 58, 512)
+    photo = tmp_path / "photo.png"
+    Image.new("RGB", (32, 32), "white").save(photo)
+    item = {"mode": "classic", "inputs": [str(photo)], "parameters": {"dither_strength": 0.0},
+            "placement": dict(width_mm=10, height_mm=10, rotation_deg=0, x_mm=0, y_mm=40)}
+    request = dict(calibration={"media": "dvd-r", "preset": {}}, pictures=[item], out=str(tmp_path), name="mix",
+                   preview=True)
+    patch = multi.Part(".", "A", {"design": Design().to_json(), "box_canvas_mm": [-1, 1, 24, 26]},
+                       np.array([0]), np.zeros((1, 91), np.uint8))
+    gpu_tries = []
+    monkeypatch.setattr(mixed_picture.mixed_gpu, "cupy_module", lambda: gpu_tries.append(1))
+    images, painted = [], []
+    for plan in ((1, 32), (4, 32)):
+        monkeypatch.setattr(mixed_picture, "processing_plan", lambda plan=plan: plan)
+        with ExitStack() as stack:
+            layer = MixedDisc(request, preset, stack, lambda *_: None).layer
+            classic, pools = layer.classic, []
+            paint = classic.paint
+            monkeypatch.setattr(classic, "paint", lambda *a: (pools.append(classic._executor is not None), paint(*a)))
+            out = tmp_path / f"{plan[0]}.iso"
+            multi.write_iso(out, [patch], preset, 512, say=lambda _: None, pictures=layer)
+        assert pools and all(pools) == (plan[0] > 1) and classic._executor is None
+        images.append(out.read_bytes())
+        painted.append(classic.painted)
+    assert len(gpu_tries) == 2
+    assert images[0] == images[1] and painted[0] == painted[1] > 0
+
+
 @pytest.mark.parametrize("failure", ["setup", "kernel"])
 def test_mixed_photo_falls_back_to_cpu_when_the_gpu_fails(tmp_path, monkeypatch, capsys, failure):
     class Painter:

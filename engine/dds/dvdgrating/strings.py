@@ -201,12 +201,12 @@ class CarrierGroup:
     def lines(self):
         return self.strings[self.nominal].lines
 
-    def stretch(self):
-        """(ny, nx) period of the variant used in each cell relative to the nominal one, or None."""
+    def stretch(self, cells=...):
+        """Relative periods for all cells, or just those indexed by (j, i); None without variants."""
         if self.variant is None:
             return None
         p = np.array([s.period_bits for s in self.strings])
-        return (p / p[self.nominal])[self.variant]
+        return (p / p[self.nominal])[self.variant[cells]]
 
     def to_json(self):
         return {"strings": [s.to_json() for s in self.strings], "nominal": int(self.nominal),

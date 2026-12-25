@@ -65,7 +65,8 @@ class History:
         if self._held:
             self._held -= 1
             if not self._held:
-                self.commit(merge)
+                return self.commit(merge)
+        return False
 
     @contextmanager
     def hold(self, commit=True):

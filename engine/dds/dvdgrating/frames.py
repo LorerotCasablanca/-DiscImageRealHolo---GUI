@@ -26,6 +26,7 @@ from . import scenes
 from .multiview import resample, srgb_to_linear
 
 LUMA = np.array([0.2126, 0.7152, 0.0722])          # linear-light luminance of sRGB primaries
+_LINEAR_RGB8 = srgb_to_linear(np.arange(256, dtype=np.float64) / 255.0)
 CHANNELS = {"R": 0, "G": 1, "B": 2}
 FILTERS = ("lanczos", "bicubic", "bilinear", "nearest")
 
@@ -393,11 +394,11 @@ def linear_rgb_cells(spec, nx, ny, crop=None, layers=None, _fresh=None):
             if hit is not None:
                 return hit.copy()
     srgb8 = _srgb8(spec, nx, ny, crop, base, fresh)
-    srgb = srgb8.astype(np.float64) / 255.0
     if layers:
         from .adjust import apply
-        srgb = apply(srgb, layers)
-    out = srgb_to_linear(srgb)
+        out = srgb_to_linear(apply(srgb8.astype(np.float64) / 255.0, layers))
+    else:
+        out = _LINEAR_RGB8[srgb8]
     if key is not None:
         _cells_kept.put(key, out)
         return out.copy()

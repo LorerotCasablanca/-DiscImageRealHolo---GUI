@@ -353,7 +353,7 @@ def frame_inputs(holo, H, Pm, frames, r, th, turn, theta_ref=0.0, po=False, t_mm
     litk(((n + 255) // 256,), (256,),
          (Pm, g, cp.asarray(turn, dtype=cp.int32), np.int32(F), np.float32(t_mm), np.float32(x0), np.float32(y1),
           np.float32(CELL), np.int32(nx), np.int32(ny), np.float32(holo.s_full), holo.thr, holo.dither, lit))
-    lit_b = lit.reshape(F, FRAME_BITS)[:, 32:].reshape(F, 91, 16).mean(axis=2) >= 0.5
+    lit_b = lit.reshape(F, FRAME_BITS)[:, 32:].reshape(F, 91, 16).sum(axis=2, dtype=cp.int16) >= 8
     Hb = H.reshape(F, FRAME_BITS)[:, 32:].reshape(F, 91, 16)
     w = lit_b[:, :, None].astype(cp.float32)
     rms = cp.sqrt((Hb * Hb * w).sum(axis=(1, 2)) / cp.maximum(w.sum(axis=(1, 2)) * 16, 1.0))

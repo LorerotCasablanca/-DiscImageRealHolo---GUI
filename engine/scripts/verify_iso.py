@@ -85,6 +85,7 @@ def main():
         levels, _ = encode_recording_frames(rec)
         x = levels.astype(np.int8).reshape(416, 1488) * 2 - 1
         fb = rec.reshape(416, 91)
+        planned = efm.encode(fb, CATEGORY_OF[np.arange(416) % 26], np.ones(416, bool))
         in_patch = np.isin(int(blk) * 416 + np.arange(416), frames[np.searchsorted(frames, int(blk) * 416):
                                                                    np.searchsorted(frames, (int(blk) + 1) * 416)])
         given_up = 0
@@ -102,8 +103,7 @@ def main():
                     n["unsteered_po_outside" if kind >= 24 else "data_not_dark_outside"] += 1
                 continue
             n["dark" if dark else "hologram_po" if kind >= 24 else "hologram"] += 1
-            planned = efm.encode(fb[k:k + 1], CATEGORY_OF[[kind]], np.ones(1, bool))[0]
-            got, want = x[k, 32 + 16 * b0:32 + 16 * b1], planned[32 + 16 * b0:32 + 16 * b1]
+            got, want = x[k, 32 + 16 * b0:32 + 16 * b1], planned[k, 32 + 16 * b0:32 + 16 * b1]
             n["other_bits"] += not (np.array_equal(got, want) or np.array_equal(got, -want))
         n["given_up"] += given_up
         n["most_given_up_per_block"] = max(n["most_given_up_per_block"], given_up)

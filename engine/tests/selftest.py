@@ -18,7 +18,9 @@
 """
 import os
 import sys
+import tempfile
 import time
+from types import SimpleNamespace
 
 import numpy as np
 
@@ -35,6 +37,7 @@ from realholo import chain, kernels                                 # noqa: E402
 from realholo.config import Design                                  # noqa: E402
 from realholo.engine import DARK_PLAN, Engine, dark_sector_q       # noqa: E402
 from realholo.media import MEDIA                                    # noqa: E402
+from realholo.simulate import iso_levels, render                     # noqa: E402
 from realholo.target import cube_lineset, lineset_to_wires, sample_lineset, wires_cloud  # noqa: E402
 from realholo.wire import WireEngine, wire_interval                 # noqa: E402
 
@@ -66,6 +69,59 @@ def t_chain():
             ref = ref.reshape(16 * 13 * 2, 91)
             same &= np.array_equal(ref, got[b]) and bool((got[b, ::26, 0] == m.sector_information).all())
     check("ecc chain gpu == dvd_chain", same, f"({', '.join(m.label for m in MEDIA.values())})")
+
+
+def t_channel():
+    rng = np.random.default_rng(39)
+    cpu, gpu = FastEfm(), FastEfm(cp)
+    data = rng.integers(0, 256, (417, 182), dtype=np.uint8)[:, ::2]
+    category = CATEGORY_OF[np.arange(len(data)) % 26]
+    land = rng.random(len(data)) < 0.5
+    for n in (0, 1, len(data)):
+        expected = cpu.encode(data[:n], category[:n], land[:n])
+        actual = gpu.encode(data[:n], category[:n], land[:n])
+        check(f"EFMPlus GPU == numpy ({n} frames)", np.array_equal(expected, actual.get()))
+
+    with tempfile.TemporaryDirectory() as folder:
+        path = os.path.join(folder, "sample.iso")
+        rng.integers(0, 256, (48, 2048), dtype=np.uint8).tofile(path)
+        reader = chain.IsoReader(path)
+        frames = np.array([0, 12, 415, 416, 543, 832, 833])
+        keep = np.array([1, 2, 5, 6])
+        source = iso_levels(SimpleNamespace(f=frames), reader)
+        all_levels = source(0, len(frames))
+        subset = source.selected(0, len(frames), keep)
+        check("selecting ISO frames preserves their original signs", np.array_equal(all_levels.get()[keep], subset.get()))
+
+
+def t_shared_views(eng):
+    calls, progress = [], []
+
+    def levels(a, b):
+        calls.append((a, b))
+        return cp.ones((b - a, 1488), dtype=cp.int8)
+
+    eyes, wavelengths = [-10, 10], [520, 560]
+    xr, yr = (-2., 2.), (eng.design.center_mm[1] - 2., eng.design.center_mm[1] + 2.)
+    opts = dict(nx=32, n_pupil=32, window=(xr, yr), chunk=500, say=lambda *_: None)
+    # Use only a few chunks of a real patch, not its entire spiral.
+    small = SimpleNamespace(design=eng.design, cloud=eng.cloud, r=eng.r[:1200], th=eng.th[:1200], t_mm=eng.t_mm)
+    images, _ = render(small, levels, eyes, wavelengths=wavelengths, chunk_progress=progress.append, **opts)
+    check("one level query per chunk across eyes and wavelengths",
+          calls == [(0, 500), (500, 1000), (1000, 1200)] and np.allclose(progress, [500 / 1200, 1000 / 1200]))
+    for ex in eyes:
+        ref = sum(render(small, levels, [ex], wavelengths=[wl], **opts)[0][ex, None] for wl in wavelengths) / 2
+        check(f"batched pupil fields == separate views (eye {ex})",
+              ref.max() > 0 and np.max(np.abs(images[ex, None] - ref)) < 1e-5 * ref.max())
+
+
+def t_smoothing():
+    x = np.random.default_rng(42).random(4103, dtype=np.float32)
+    for width in (7, 188, 257):
+        padded = np.pad(x, (width // 2, (width - 1) // 2), mode="edge")
+        expected = np.convolve(padded, np.ones(width), mode="valid") / width
+        actual = kernels.box_mean(cp.asarray(x), width)
+        check(f"running mean across a partial tile (width {width})", np.array_equal(actual.get(), expected.astype(np.float32)))
 
 
 def small_engine():
@@ -289,7 +345,10 @@ def main():
     t0 = time.time()
     t_viterbi()
     t_chain()
+    t_channel()
+    t_smoothing()
     eng = small_engine()
+    t_shared_views(eng)
     t_field(eng)
     t_back(eng)
     data, _ = eng.run(iterations=1)

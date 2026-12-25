@@ -345,6 +345,9 @@ class MainWindow(QMainWindow):
                 return
             self.compute.cancel()
             self.burn.cancel()
+        panel = self.compute.panel()
+        if panel is not None:
+            panel.flush_pending()
         self.chat_dock.shutdown()
         self.image_dock.shutdown()
         e.accept()

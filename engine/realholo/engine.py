@@ -249,16 +249,51 @@ class Engine(Patch):
     def estimate_s_full(self, w, chunk, percentile=99.0):
         """The demand at which every turn is lit: a high percentile of the smoothed demand over the bits that have
         any (one pre-pass of the field)."""
-        phi = cp.zeros(max(self.n_pairs, 1), dtype=cp.float32)
         samples = []
         for a in range(0, self.F, chunk):
             b = min(self.F, a + chunk)
-            _, _, P = self._field(a, b, phi, w)
+            _, _, P = self._field(a, b, None, w)
             Pm = kernels.box_mean(P, SMOOTH_BITS)
             v = Pm[::17]
             samples.append(cp.asnumpy(v[v > 0]))
         s = np.concatenate(samples)
         return float(np.percentile(s, percentile)) if s.size else 1.0
+
+    def projection_pass(self, phi, w, tab, efm, chunk, out):
+        """The common WGS and multi-plane projection and measurement, one chunk at a time."""
+        d = self.design
+        ex_lo, ex_hi = d.eyebox_rel
+        Vre, Vim, K2 = (cp.zeros(max(self.n_pairs, 1), dtype=cp.float32) for _ in range(3))
+        dark_plan = cp.asarray(DARK_PLAN) if self.dark else None
+        lit_frames = lit_bytes = 0
+        before, after = cp.cuda.Event(), cp.cuda.Event()
+        t_search = 0.0
+        for a in range(0, self.F, chunk):
+            b = min(self.F, a + chunk)
+            g, H, P = self._field(a, b, phi, w)
+            Pm = kernels.box_mean(P, SMOOTH_BITS)
+            del P
+            kind = self.kind[a:b]
+            tgt, mode, forced, _ = cprime.frame_inputs(self, H, Pm, self.f[a:b], self.r[a:b], self.th[a:b],
+                                                       self.turn[a:b], po=True, t_mm=self.t_mm, geometry=g)
+            del H, Pm, _
+            lit = mode == 1
+            lit_frames += lit.any(axis=1).sum()
+            lit_bytes += lit.sum()
+            dark = dark_plan[cp.asarray(kind)] if self.dark else None
+            before.record()
+            data, _ = cprime.search(tab, tgt, mode, forced, dark=dark)
+            after.record()
+            del tgt, mode, forced, dark, lit
+            lev = efm.encode(data, CATEGORY_OF[kind], np.ones(b - a, dtype=bool))
+            p0, p1 = int(self.pstart_h[a]), int(self.pstart_h[b])
+            kernels.back(g, lev, a, self.g_pf, p0, p1 - p0, self.g_pj, self.g_pt, 0.5 * d.row_mm, ex_lo, ex_hi,
+                         d.eye_distance_mm, d.k0, d.rho_ref_mm, self.t_mm, Vre, Vim, K2,
+                         prof=self.g_prof, n_prof=self.n_prof)
+            data.get(out=out[a:b])
+            t_search += cp.cuda.get_elapsed_time(before, after) / 1000
+            del lev, data, g
+        return Vre, Vim, K2, int(lit_frames), int(lit_bytes), t_search
 
     def run(self, iterations=4, seed=1, chunk=20000, s_percentile=99.0, gamma=0.5, weight_clip=(0.5, 2.0),
             targets=None, w0=None, stopper=None):
@@ -273,8 +308,6 @@ class Engine(Patch):
         rng = np.random.default_rng(seed)
         tab = cprime.Tables()
         efm = FastEfm(cp)
-        d = self.design
-        ex_lo, ex_hi = d.eyebox_rel
         N, M = self.n_points, max(self.n_pairs, 1)
         phi = cp.asarray(rng.uniform(-np.pi, np.pi, M).astype(np.float32))
         w = cp.ones(N, dtype=cp.float32) if w0 is None else cp.asarray(np.asarray(w0, dtype=np.float32))
@@ -288,36 +321,7 @@ class Engine(Patch):
         lines = self.cloud["line"]
         for it in range(iterations + 1):
             t_it = time.time()
-            Vre = cp.zeros(M, dtype=cp.float32)
-            Vim = cp.zeros(M, dtype=cp.float32)
-            K2 = cp.zeros(M, dtype=cp.float32)
-            lit_frames = lit_bytes = 0
-            t_search = 0.0
-            for a in range(0, self.F, chunk):
-                b = min(self.F, a + chunk)
-                g, H, P = self._field(a, b, phi, w)
-                Pm = kernels.box_mean(P, SMOOTH_BITS)
-                del P
-                fr, kind = self.f[a:b], self.kind[a:b]
-                tgt, mode, forced, _ = cprime.frame_inputs(self, H, Pm, fr, self.r[a:b], self.th[a:b], self.turn[a:b],
-                                                           0.0, po=True, t_mm=self.t_mm)
-                del H, Pm
-                lit = mode == 1
-                lit_frames += int(lit.any(axis=1).sum())
-                lit_bytes += int(lit.sum())
-                dark = cp.asarray(DARK_PLAN[kind]) if self.dark else None
-                ts = time.time()
-                data, _ = cprime.search(tab, tgt, mode, forced, dark=dark)
-                cp.cuda.Device().synchronize()
-                t_search += time.time() - ts
-                del tgt, mode, forced, dark
-                lev = efm.encode(data, CATEGORY_OF[kind], np.ones(b - a, dtype=bool))
-                p0, p1 = int(self.pstart_h[a]), int(self.pstart_h[b])
-                kernels.back(g, lev, a, self.g_pf, p0, p1 - p0, self.g_pj, self.g_pt, 0.5 * d.row_mm, ex_lo, ex_hi,
-                             d.eye_distance_mm, d.k0, d.rho_ref_mm, self.t_mm, Vre, Vim, K2,
-                             prof=self.g_prof, n_prof=self.n_prof)
-                out[a:b] = cp.asnumpy(data)
-                del lev, data, g
+            Vre, Vim, K2, lit_frames, lit_bytes, t_search = self.projection_pass(phi, w, tab, efm, chunk, out)
             # ---- measurement: the power of every point, summed incoherently over its frames
             pw = (Vre * Vre + Vim * Vim) / cp.maximum(K2, 1e-12)
             I = cp.zeros(N, dtype=cp.float32)

@@ -143,8 +143,8 @@ def carrier_key(carrier):
 def stretched(carrier, u, j=None, i=None):
     """u as the carrier sees it in cells (j, i): a variant whose period is longer by a factor s shows at u
     what the nominal period shows at s * u. Single bytes and carriers without a variant map: u itself."""
-    s = carrier.stretch() if hasattr(carrier, "strings") else None
-    return u if s is None else u * s[j, i]
+    s = carrier.stretch((j, i)) if hasattr(carrier, "strings") else None
+    return u if s is None else u * s
 
 
 class Response:
@@ -341,9 +341,11 @@ def render_grid(layout, response, eye, lamp, X, Y, step_mm, blur_mm=0.06):
         for o, ov in enumerate(getattr(p, "overlays", [])):
             sh = p.overlay_shares(o)
             parts += [(sh[s, jj, ii], c) for s, c in enumerate(ov.carriers)]
-        acc = (1.0 - sum(sh for sh, _ in parts))[:, None] * response.xyz(p.off_byte, u[inside])
+        view_u = u[inside]
+        off = xyz[inside] if len(layout.pictures) == 1 and p.off_byte == layout.off_byte else response.xyz(p.off_byte, view_u)
+        acc = (1.0 - sum(sh for sh, _ in parts))[:, None] * off
         for sh, c in parts:
-            acc += sh[:, None] * response.xyz(c, stretched(c, u[inside], jj, ii))
+            acc += sh[:, None] * response.xyz(c, stretched(c, view_u, jj, ii))
         xyz[inside] = acc
     if blur_mm > 0:
         for c in range(3):

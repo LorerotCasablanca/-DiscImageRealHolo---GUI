@@ -15,18 +15,19 @@ GPL-3.0-or-later:
 | `dvdgrating/efmplus.py` | EFMPlus modulator with DSV control (port of DiscImageStudio's encoder) |
 | `dvdgrating/dvd_chain.py` | data frame, EDC, scrambler, RS-PC ECC block, interleaving |
 | `dvdgrating/geometry.py` | spiral geometry and DiscImageStudio calibration presets / `.discproj` reader |
-| `dvdgrating/holo/channel.py` | FastEfm, frame layout |
-| `dvdgrating/holo/cprime.py` | safe-byte tables and the Viterbi search on the GPU, lit decision |
 | `dvdgrating/holo/pieces.py` | sync frames crossing a box, turn by turn |
-| `dvdgrating/holo/po.py`, `dvdgrating/holo/rows.py` | PO parity steering (GF(256) solve) and its row plan |
+| `dvdgrating/holo/po.py` | PO parity steering (GF(256) solve) |
 
 ## Copied from Disc Diffraction Studio and changed here
 
 Same repository and commit, GPL-3.0-or-later:
 
-| File | Contents | Changed on 2026-11-30 |
+| File | Contents | Changes |
 |---|---|---|
-| `scripts/burn_iso.ps1` | IMAPI2 burner (as DiscImageStudio 1.4.0) | `-Media`: besides a blank DVD-R it takes a DVD-RW or a DVD+RW; `-Overwrite` / `-FullErase`: a used rewritable disc is erased (`MsftDiscFormat2Erase`) or written over (`ForceOverwrite`); the disc is queried again after an erase. For a DVD-R the IMAPI2 calls and settings are the same |
+| `scripts/burn_iso.ps1` | IMAPI2 burner (as DiscImageStudio 1.4.0) | 2026-11-30: `-Media`: besides a blank DVD-R it takes a DVD-RW or a DVD+RW; `-Overwrite` / `-FullErase`: a used rewritable disc is erased (`MsftDiscFormat2Erase`) or written over (`ForceOverwrite`); the disc is queried again after an erase. For a DVD-R the IMAPI2 calls and settings are the same |
+| `dvdgrating/holo/rows.py` | row plan of the PO parity steering | 2026-12-25: `plan` reuses the 0.2 mm mask for `near` (`DARK_MARGIN_MM` equals the second `RESERVE_MM`) instead of computing it twice; the plan is the same |
+| `dvdgrating/holo/channel.py` | FastEfm, frame layout | 2026-12-25: encode a frame in one CUDA lane; use the existing 16-level tables and word parity on the CPU |
+| `dvdgrating/holo/cprime.py` | safe-byte tables, Viterbi search and lit decision | 2026-12-25: accept the field kernel's frame geometry and count the lit samples of each byte with an integer sum |
 
 Disc Diffraction Studio itself builds on DiscImageStudio (<https://github.com/JiaFeiMiao-K-Cat/DiscImageStudio>,
 GPL-3.0-or-later): EFMPlus tables, the DSV strategy and the calibration format come from there.

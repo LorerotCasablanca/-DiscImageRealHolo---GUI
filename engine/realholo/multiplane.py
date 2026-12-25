@@ -30,10 +30,9 @@ import time
 import numpy as np
 
 from dvdgrating.holo import cprime
-from dvdgrating.holo.channel import CATEGORY_OF, FastEfm
+from dvdgrating.holo.channel import FastEfm
 
 from . import kernels, stopping
-from .engine import DARK_PLAN, SMOOTH_BITS
 
 try:
     import cupy as cp
@@ -63,44 +62,6 @@ def sweep(n_layers, step):
     """The layer constrained after pass `step` (1, 2, ...): near -> far, then far -> near."""
     s, k = divmod(step - 1, n_layers)
     return k if s % 2 == 0 else n_layers - 1 - k
-
-
-def _pass(eng, phi, w, tab, efm, chunk, out):
-    """One projection of the whole hologram and the measurement of every point through every frame."""
-    d = eng.design
-    ex_lo, ex_hi = d.eyebox_rel
-    M = max(eng.n_pairs, 1)
-    Vre = cp.zeros(M, dtype=cp.float32)
-    Vim = cp.zeros(M, dtype=cp.float32)
-    K2 = cp.zeros(M, dtype=cp.float32)
-    lit_frames = lit_bytes = 0
-    t_search = 0.0
-    for a in range(0, eng.F, chunk):
-        b = min(eng.F, a + chunk)
-        g, H, P = eng._field(a, b, phi, w)
-        Pm = kernels.box_mean(P, SMOOTH_BITS)
-        del P
-        fr, kind = eng.f[a:b], eng.kind[a:b]
-        tgt, mode, forced, _ = cprime.frame_inputs(eng, H, Pm, fr, eng.r[a:b], eng.th[a:b], eng.turn[a:b], 0.0,
-                                                   po=True, t_mm=eng.t_mm)
-        del H, Pm
-        lit = mode == 1
-        lit_frames += int(lit.any(axis=1).sum())
-        lit_bytes += int(lit.sum())
-        dark = cp.asarray(DARK_PLAN[kind]) if eng.dark else None
-        ts = time.time()
-        data, _ = cprime.search(tab, tgt, mode, forced, dark=dark)
-        cp.cuda.Device().synchronize()
-        t_search += time.time() - ts
-        del tgt, mode, forced, dark
-        lev = efm.encode(data, CATEGORY_OF[kind], np.ones(b - a, dtype=bool))
-        p0, p1 = int(eng.pstart_h[a]), int(eng.pstart_h[b])
-        kernels.back(g, lev, a, eng.g_pf, p0, p1 - p0, eng.g_pj, eng.g_pt, 0.5 * d.row_mm, ex_lo, ex_hi,
-                     d.eye_distance_mm, d.k0, d.rho_ref_mm, eng.t_mm, Vre, Vim, K2,
-                     prof=eng.g_prof, n_prof=eng.n_prof)
-        out[a:b] = cp.asnumpy(data)
-        del lev, data, g
-    return Vre, Vim, K2, lit_frames, lit_bytes, t_search
 
 
 def run_layers(eng, layers=4, iterations=4, seed=1, chunk=20000, s_percentile=99.0, gamma=0.5,
@@ -139,7 +100,7 @@ def run_layers(eng, layers=4, iterations=4, seed=1, chunk=20000, s_percentile=99
     lines = eng.cloud["line"]
     for it in range(iterations + 1):
         t_it = time.time()
-        Vre, Vim, K2, lit_frames, lit_bytes, t_search = _pass(eng, phi, w, tab, efm, chunk, out)
+        Vre, Vim, K2, lit_frames, lit_bytes, t_search = eng.projection_pass(phi, w, tab, efm, chunk, out)
         pw = (Vre * Vre + Vim * Vim) / cp.maximum(K2, 1e-12)
         I = cp.zeros(N, dtype=cp.float32)
         cp.add.at(I, eng.g_pj, pw[:eng.n_pairs])

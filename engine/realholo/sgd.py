@@ -149,6 +149,7 @@ def optimize(eng, w, phi, targets, amp_iters=4, amp_lr=0.5, amp_clip=0.7, comple
     stopper = stopper or stopping.from_env(say)
     tab = cprime.Tables()
     efm = FastEfm(cp)
+    dark_plan = cp.asarray(DARK_PLAN)
     d = eng.design
     ex_lo, ex_hi = d.eyebox_rel
     N, M = eng.n_points, eng.n_pairs
@@ -163,13 +164,16 @@ def optimize(eng, w, phi, targets, amp_iters=4, amp_lr=0.5, amp_clip=0.7, comple
         Pm = kernels.box_mean(P, SMOOTH_BITS)
         del P
         tgt, mode, forced, lit = cprime.frame_inputs(eng, H, Pm, eng.f[a:b], eng.r[a:b], eng.th[a:b], eng.turn[a:b],
-                                                     0.0, po=True, t_mm=eng.t_mm)
+                                                     0.0, po=True, t_mm=eng.t_mm, geometry=g)
         return g, H, tgt, mode, forced, lit
 
-    def project(z, mode, forced, a, b):
+    def channel_inputs(a, b):
         kind = eng.kind[a:b]
-        data, _ = cprime.search(tab, z, mode, forced, dark=cp.asarray(DARK_PLAN[kind]))
-        return data, efm.encode(data, CATEGORY_OF[kind], np.ones(b - a, dtype=bool))
+        return dark_plan[cp.asarray(kind)], cp.asarray(CATEGORY_OF[kind]), cp.ones(b - a, dtype=bool)
+
+    def project(z, mode, forced, dark, categories, start):
+        data, _ = cprime.search(tab, z, mode, forced, dark=dark)
+        return data, efm.encode(data, categories, start)
 
     def measure(g, lev, a, p0, p1):
         n = p1 - p0
@@ -189,9 +193,9 @@ def optimize(eng, w, phi, targets, amp_iters=4, amp_lr=0.5, amp_clip=0.7, comple
             b = min(eng.F, a + chunk)
             g, H, tgt, mode, forced, _ = inputs(a, b, wv)
             del H
-            lf += int((mode == 1).any(axis=1).sum())
-            data, lev = project(tgt, mode, forced, a, b)
-            out_p[a:b] = cp.asnumpy(data)
+            lf += (mode == 1).any(axis=1).sum()
+            data, lev = project(tgt, mode, forced, *channel_inputs(a, b))
+            data.get(out=out_p[a:b])
             p0, p1 = int(eng.pstart_h[a]), int(eng.pstart_h[b])
             if p1 > p0:
                 Vre, Vim, K2 = measure(g, lev, a, p0, p1)
@@ -199,7 +203,7 @@ def optimize(eng, w, phi, targets, amp_iters=4, amp_lr=0.5, amp_clip=0.7, comple
                     K2_all[p0:p1] = K2
                 I_p += _scatter(N, eng.g_pj[p0:p1], (Vre * Vre + Vim * Vim) / cp.maximum(K2, 1e-12))
             del g, tgt, mode, forced, data, lev
-        return out_p, cp.asnumpy(I_p).astype(np.float64), lf
+        return out_p, cp.asnumpy(I_p).astype(np.float64), int(lf)
 
     def record(stage, I_p, lf, t_from):
         rec = {"stage": stage, **_figures(I_p, T), "share_into_points": float(I_p.sum() / max(lf * FRAME_BITS, 1)),
@@ -291,8 +295,9 @@ def optimize(eng, w, phi, targets, amp_iters=4, amp_lr=0.5, amp_clip=0.7, comple
         del H, lit
         opt = Adam(z, lr)
         best, losses = None, []
+        channel = channel_inputs(a, b)
         for it in range(iters + 1):
-            data, lev = project(z, mode, forced, a, b)
+            data, lev = project(z, mode, forced, *channel)
             Vre, Vim, K2 = measure(g, lev, a, p0, p1)
             Ip = (Vre * Vre + Vim * Vim) / cp.maximum(K2, 1e-12)
             I_g = _scatter(N, pj, Ip)
@@ -307,7 +312,7 @@ def optimize(eng, w, phi, targets, amp_iters=4, amp_lr=0.5, amp_clip=0.7, comple
             key = loss if intensity_iters else closs
             losses.append(round(key, 6))
             if best is None or key < best[0]:
-                best = (key, it, cp.asnumpy(data), I_g)
+                best = (key, it, data, I_g)
             if it == iters:
                 break
             if not stage1:
@@ -318,13 +323,13 @@ def optimize(eng, w, phi, targets, amp_iters=4, amp_lr=0.5, amp_clip=0.7, comple
                 grad_lev = kernels.grad(g, G, eng.t_mm, eng.g_pstart[a:b + 1], eng.g_pj, eng.g_pt, half_row, ex_lo, ex_hi,
                                         d.eye_distance_mm, d.k0, d.rho_ref_mm, (scale_p * Vre).astype(cp.float32),
                                         (-scale_p * Vim).astype(cp.float32), prof=eng.g_prof, n_prof=eng.n_prof,
-                                        beta_base=p0).reshape(G, FRAME_BITS)
+                                        beta_base=p0, mode=mode).reshape(G, FRAME_BITS)
             gz = grad_lev[:, SYNC_BITS:].reshape(G, 91, 16)
             th = cp.tanh(z / temperature)
             opt.step(gz * ((1.0 - th * th) / temperature) * bitmask)
             del data, lev, Vre, Vim, K2, Ip, grad_lev, gz, th
         key0, it_best, data_best, I_best = best
-        out[a:b] = data_best
+        data_best.get(out=out[a:b])
         E += cp.where(members, T_hat * kap_g / safe - I_best, 0)
         kappa_rem -= kap_g
         I_all += I_best
@@ -333,7 +338,7 @@ def optimize(eng, w, phi, targets, amp_iters=4, amp_lr=0.5, amp_clip=0.7, comple
         del g, z, opt, mode, forced, bitmask, kap_g, members, T_g, Tm, rem
         if complex_iters:
             del t_c, t_energy, lit_frame
-        cp.get_default_memory_pool().free_all_blocks()
+        del best, data_best, data, lev, channel
         done = (gi + 1) / len(starts)
         if progress is not None:
             progress(gi + 1, len(starts))

@@ -19,7 +19,7 @@ import re
 from pathlib import Path
 
 import numpy as np
-from PySide6.QtCore import QEvent, QPointF, QRectF, QSignalBlocker, Qt, Signal
+from PySide6.QtCore import QEvent, QPointF, QRectF, QSignalBlocker, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QKeyEvent, QKeySequence, QMatrix4x4, QPainter, QPen, QPolygonF, QShortcut, QVector3D
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QColorDialog, QComboBox, QDoubleSpinBox, QFileDialog,
                                QFormLayout, QGroupBox, QHBoxLayout, QLabel, QListWidget, QMessageBox, QPushButton,
@@ -260,6 +260,10 @@ if gl is not None:
             super().__init__()
             self.editor = editor
             self.drag = None
+            self._drag_timer = QTimer(self)
+            self._drag_timer.setSingleShot(True)
+            self._drag_timer.setInterval(33)
+            self._drag_timer.timeout.connect(self._sync_drag)
             self.press = None
             self.setBackgroundColor(QColor(22, 22, 26))
             self.setMinimumSize(320, 260)
@@ -360,7 +364,8 @@ if gl is not None:
                 elif layers.box:
                     x0, x1, y0, y1 = layers.box
                     if x0 <= x <= x1 and y0 <= y <= y1:
-                        self.drag = {"mode": "patch", "last_y": y}
+                        self.drag = {"mode": "patch", "last_y": y, "y": y}
+                        self.editor.patch_drag_started.emit()
                 return
             i = self.editor.pick(o, d, selected_only=True)
             if i is None:
@@ -412,8 +417,9 @@ if gl is not None:
                     if g["mode"] == "photo":
                         self._drag_photo(g, QPointF(hit[0], -hit[2]), ev.modifiers())
                     else:
-                        self.editor.patch_shift.emit(hit[2]-g["last_y"])
-                        g["last_y"] = hit[2]
+                        g["y"] = hit[2]
+                        if not self._drag_timer.isActive():
+                            self._drag_timer.start()
                 return
             m = g["model"]
             x0, y0, d0, yaw0, pitch0 = g["start"]
@@ -431,17 +437,37 @@ if gl is not None:
                 m.yaw = wrap_deg(yaw0 + 0.5 * delta.x())
                 m.pitch = float(np.clip(pitch0 - 0.5 * delta.y(), -90.0, 90.0))
             g["moved"] = True
-            self.editor.model_moved(m)
+            if not self._drag_timer.isActive():
+                self._drag_timer.start()
+
+        def _sync_drag(self):
+            self._drag_timer.stop()
+            g = self.drag
+            if g is None:
+                return
+            if g["mode"] == "patch":
+                if g["y"] != g["last_y"]:
+                    self.editor.patch_shift.emit(g["y"] - g["last_y"])
+                    g["last_y"] = g["y"]
+            elif g.get("model") in self.editor.models:
+                self.editor.model_moved(g["model"])
+
+        def flush_drag(self):
+            if self._drag_timer.isActive():
+                self._sync_drag()
 
         def mouseReleaseEvent(self, ev):
             if self.drag is not None and ev.button() != Qt.LeftButton:
                 return
+            self.flush_drag()
             layers = self.editor.layers
             drag, self.drag = self.drag, None
             if drag is not None:
                 if drag["mode"] == "photo":
                     layers.end_drag()
                     self.update()
+                elif drag["mode"] == "patch":
+                    self.editor.patch_drag_finished.emit()
                 if drag.get("moved", False):
                     self.editor._commit_edit(drag["before"])
             super().mouseReleaseEvent(ev)
@@ -512,6 +538,8 @@ class SceneEditor(QWidget):
 
     changed = Signal()
     photos_changed = Signal()
+    patch_drag_started = Signal()
+    patch_drag_finished = Signal()
     patch_shift = Signal(float)
     restore_patch = Signal(dict)
 
@@ -612,6 +640,8 @@ class SceneEditor(QWidget):
         columns.addWidget(self.layers.column, 1)
         stack.addLayout(columns)
         self.layers.tool.currentIndexChanged.connect(self._selection_changed)
+        if self.view is not None:
+            self.layers.list.currentRowChanged.connect(lambda _: self.view.update())
         self.layers.changed.connect(self.sync_texture)
         self.layers.changed.connect(self.photos_changed)
         right = QWidget()
@@ -1078,12 +1108,13 @@ class SceneEditor(QWidget):
     def add_files(self, paths, interactive=True, centre=None):
         """Add model files; returns the messages of those that could not be read."""
         errors = []
+        photos = []
         before = self._snapshot()
         QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
             for p in paths:
                 if not self.layers.isHidden() and Path(p).suffix.lower() in PHOTO_TYPES:
-                    errors.extend(self.layers.add_files([p], centre))
+                    photos.append(p)
                     continue
                 if Path(p).suffix.lower() not in SUFFIXES:
                     errors.append(f"{Path(p).name}: not an OBJ, PLY, STL or GLB file.")
@@ -1093,6 +1124,9 @@ class SceneEditor(QWidget):
                 except ValueError as e:
                     errors.append(str(e))
                     continue
+                if photos:
+                    errors.extend(self.layers.add_files(photos, centre))
+                    photos.clear()
                 m = Model(p, mesh, name=self._unique(Path(p).stem))
                 k = len(self.models)
                 m.size = 30.0 if self.engine == "patch" else 35.0
@@ -1102,6 +1136,8 @@ class SceneEditor(QWidget):
                 m.colour = PALETTE[k % len(PALETTE)]
                 self._add(m)
                 self.layers.tool.setCurrentIndex(0)
+            if photos:
+                errors.extend(self.layers.add_files(photos, centre))
         finally:
             QApplication.restoreOverrideCursor()
         self._record(before)
@@ -1429,8 +1465,8 @@ class SceneEditor(QWidget):
             return ["Select the path-traced patch with the 3D scene editor to open a mixed arrangement."]
         self.clear()
         errors = []
-        while self.layers.photos:
-            self.layers.remove_photo()
+        if self.layers.photos:
+            self.layers._load([], -1)
         self.layers.priority.setChecked(bool(mix.get("priority")))
         if mix.get("photos"):
             photos = mix["photos"]

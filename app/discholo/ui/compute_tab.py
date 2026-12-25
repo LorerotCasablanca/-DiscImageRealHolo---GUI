@@ -191,6 +191,13 @@ class ModePanel(QWidget):
         """Blocking problems, each a sentence ([] when the job can be computed)."""
         return []
 
+    def validate(self):
+        """Update any panel-specific controls and return the same checks for the footer."""
+        return self.problems()
+
+    def flush_pending(self):
+        """Finish any deferred editor work before validating a job."""
+
     def warnings(self):
         return []
 
@@ -353,6 +360,11 @@ class ComputeTab(QWidget):
         self.check_timer.setSingleShot(True)
         self.check_timer.setInterval(250)
         self.check_timer.timeout.connect(self._gather_warnings)
+        self._dragging = False
+        self._state_timer = QTimer(self)
+        self._state_timer.setSingleShot(True)
+        self._state_timer.setInterval(50)
+        self._state_timer.timeout.connect(self.update_state)
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._tick)
 
@@ -426,10 +438,11 @@ class ComputeTab(QWidget):
 
         self.ctx = ComputeContext(self)
         self.picker.changed.connect(self._geometry_changed)
-        self.canvas.placement_changed.connect(lambda _: self.update_state())
         from .modes import MODE_PANELS
         for cls in MODE_PANELS:
             self.add_mode(cls(self.ctx))
+        self.canvas.gesture_started.connect(self._begin_drag)
+        self.canvas.gesture_finished.connect(self._end_drag)
         if self.panels:
             self.mode_group.buttons()[0].setChecked(True)
             self._mode_changed()
@@ -449,7 +462,23 @@ class ComputeTab(QWidget):
         self.panels[panel.key] = panel
         self.stack.addWidget(panel)
         self.preview_actions.addWidget(panel.preview_btn)
-        panel.changed.connect(self.update_state)
+        panel.changed.connect(self._panel_changed)
+
+    def _begin_drag(self):
+        self._dragging = True
+
+    def _panel_changed(self):
+        # The active panel has already applied the placement and invalidated stale previews.
+        if not self._dragging:
+            self.update_state()
+        elif not self._state_timer.isActive():
+            self.check_timer.stop()
+            self._state_timer.start()
+
+    def _end_drag(self):
+        self._dragging = False
+        if self._state_timer.isActive():
+            self.update_state()
 
     def panel(self):
         b = self.mode_group.checkedButton()
@@ -471,6 +500,7 @@ class ComputeTab(QWidget):
         p = self.panel()
         if p is None:
             return
+        self._dragging = False
         for other in self.panels.values():
             if other is not p:
                 other.deactivate()
@@ -502,10 +532,6 @@ class ComputeTab(QWidget):
         g = self.picker.geometry()
         if g is not None:
             self.canvas.set_ring(g.inner_mm, g.outer_mm)
-        p = self.panel()
-        if p is not None:
-            p.changed.emit()
-        self.update_state()
 
     CLASSIC_EDITOR_TIPS = (
         "Drag a picture to move it; hold Shift to keep it on a horizontal or vertical rail.\n"
@@ -556,7 +582,7 @@ class ComputeTab(QWidget):
         elif (not re.fullmatch(r"[\w .()+-]+", self.name.text().strip()) or self.name.text().strip().endswith(".")
               or Path(self.name.text().strip()).is_reserved()):
             out.append("The name may contain letters, digits, spaces and . ( ) + - _ only.")
-        out += p.problems()
+        out += p.validate()
         return out
 
     CHECK_COLOURS = {"problem": "#ff6b61", "warning": "#f0bf65", "ready": "#7fd48a"}
@@ -589,6 +615,7 @@ class ComputeTab(QWidget):
         self._show_checklist()
 
     def update_state(self, *_):
+        self._state_timer.stop()
         probs = self.all_problems()
         busy = self.busy()
         p = self.panel()
@@ -703,7 +730,10 @@ class ComputeTab(QWidget):
 
     def compute(self):
         p = self.panel()
-        if p is None or self.busy() or self.all_problems():
+        if p is None or self.busy():
+            return
+        p.flush_pending()
+        if self.all_problems():
             return
         if not p.prepare_compute():
             return

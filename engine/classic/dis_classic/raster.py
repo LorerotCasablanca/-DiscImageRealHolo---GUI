@@ -34,7 +34,7 @@ def load_rgba(path: str) -> np.ndarray:
             return rgba
         if mode != "RGBA":
             image = image.convert("RGBA")
-        return np.array(image, dtype=np.uint8)
+        return np.asarray(image, dtype=np.uint8)
 
 
 class SampleWorkspace:
@@ -259,8 +259,11 @@ class RasterImage:
         out = np.zeros((px.shape[0], 4), dtype=np.uint8)
         if not inside.any():
             return out
-        px = px[inside]
-        py = py[inside]
+        if inside.all():
+            inside = slice(None)
+        else:
+            px = px[inside]
+            py = py[inside]
         if self.has_binary_grayscale_palette:
             xi = np.floor(px + 0.5).astype(np.intp)
             yi = np.floor(py + 0.5).astype(np.intp)
@@ -279,15 +282,15 @@ class RasterImage:
         colour = np.zeros((px.shape[0], 3))
         for xs, ys, weight in ((x0, y0, (1 - h) * (1 - v)), (x1, y0, h * (1 - v)),
                                (x0, y1, (1 - h) * v), (x1, y1, h * v)):
-            pixel = flat[ys * self.width + xs].astype(np.float64)
+            pixel = flat[ys * self.width + xs]
             weighted_alpha = weight * pixel[:, 3]
             total += weighted_alpha
-            colour += weighted_alpha[:, None] * pixel[:, :3]
+            for c in range(3):
+                colour[:, c] += weighted_alpha * pixel[:, c]
         valid = total > 0
-        with np.errstate(divide="ignore", invalid="ignore"):
-            rgb = np.where(valid[:, None], colour / total[:, None], 0.0)
-        block = np.zeros((px.shape[0], 4), dtype=np.uint8)
-        block[:, :3] = np.clip(np.rint(rgb), 0, 255).astype(np.uint8)
-        block[:, 3] = np.where(valid, np.clip(np.rint(total), 0, 255), 0).astype(np.uint8)
-        out[inside] = block
+        np.divide(colour, total[:, None], out=colour, where=valid[:, None])
+        np.rint(colour, out=colour)
+        np.rint(total, out=total)
+        out[inside, :3] = colour
+        out[inside, 3] = total
         return out

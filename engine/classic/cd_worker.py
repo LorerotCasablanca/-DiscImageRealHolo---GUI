@@ -41,8 +41,9 @@ def run(request, preview):
         rgba = (compose_collage(job["inputs"], layers, g["outer_mm"], size) if layers else
                 compose_canvas(load_rgba(job["inputs"][0]), Placement.from_json(job["placement"]), g["outer_mm"], size))
         image = Image.fromarray(rgba)
-        image.save(stage / "canvas.png")
+        image.save(stage / "canvas.png", compress_level=1)  # lossless at any level; the helper reads it once
         image.thumbnail((600, 600))
+        del rgba  # the full canvas is not kept in memory while the helper runs
         previews = out / (name + ".previews")
         previews.mkdir(exist_ok=True)
         image.save(previews / "target.png")

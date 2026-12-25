@@ -99,8 +99,9 @@ Field rules:
   a tone profile. `placement.pictures`, `parameters.pictures` and `picture_boxes_mm` follow input order.
   The writer reserves whole frames around these boxes, including a guard margin; neither patches nor parity
   adjustments can use these data frames. `picture_sha256` covers their payload bytes in disc order before
-  inserting patches and is checked after steering. `sha256` covers the final ISO. Only this last image has
-  a burnable sidecar. `previews.layout` is geometric; `previews.simulated` shows the DDS eyes only.
+  inserting patches. A single read of the final ISO after parity steering checks these bytes against
+  `picture_sha256` and computes `sha256` over the entire image. Only this final image has a burnable
+  sidecar. `previews.layout` is geometric; `previews.simulated` shows the DDS eyes only.
 
 **Legacy files.** Sidecars written by the command-line hologram engine before this format have no `app_job`. A sidecar
 whose `kind` starts with `realholo` is read as `mode = hologram`, `engine = realholo`; a missing `media` means `dvd-r`;

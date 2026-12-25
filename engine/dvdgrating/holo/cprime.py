@@ -334,7 +334,7 @@ def _steered_po():
 STEERED = _steered_po()
 
 
-def frame_inputs(holo, H, Pm, frames, r, th, turn, theta_ref=0.0, po=False, t_mm=T_MM):
+def frame_inputs(holo, H, Pm, frames, r, th, turn, theta_ref=0.0, po=False, t_mm=T_MM, *, geometry=None):
     """mode, forced bytes and targets of a chunk's frames from C's field and dither. po: the PO frames (24, 25) are
     ours too (their bytes become the wanted PO, po.py); frame 24 then resyncs like frame 0 after its 12 bytes that are
     not ours. t_mm: the calibration's channel bit (mm)."""
@@ -345,15 +345,19 @@ def frame_inputs(holo, H, Pm, frames, r, th, turn, theta_ref=0.0, po=False, t_mm
     x0, x1, y0, y1 = holo.box
     lit = cp.empty(n, dtype=cp.uint8)
     nx, ny = int(round((x1 - x0) / CELL)), int(round((y1 - y0) / CELL))
-    g = cp.empty(F * 8, dtype=cp.float32)
-    frame_geo()(((F + 127) // 128,), (128,),
-                (cp.asarray(r, dtype=cp.float64), cp.asarray(th, dtype=cp.float64), np.int32(F),
-                 np.float64(theta_ref), np.float64(holo.lamp[0]), np.float64(holo.lamp[1]),
-                 np.float64(holo.lamp[2]), np.float64(2 * np.pi / LAMBDA0_MM), g))
+    if geometry is None:
+        g = cp.empty(F * 8, dtype=cp.float32)
+        frame_geo()(((F + 127) // 128,), (128,),
+                    (cp.asarray(r, dtype=cp.float64), cp.asarray(th, dtype=cp.float64), np.int32(F),
+                     np.float64(theta_ref), np.float64(holo.lamp[0]), np.float64(holo.lamp[1]),
+                     np.float64(holo.lamp[2]), np.float64(2 * np.pi / LAMBDA0_MM), g))
+    else:
+        # litflags only reads X, Y and 1/r, at offsets 2..4 of RealHolo's eight-float frame.
+        g = geometry[2:]
     litk(((n + 255) // 256,), (256,),
          (Pm, g, cp.asarray(turn, dtype=cp.int32), np.int32(F), np.float32(t_mm), np.float32(x0), np.float32(y1),
           np.float32(CELL), np.int32(nx), np.int32(ny), np.float32(holo.s_full), holo.thr, holo.dither, lit))
-    lit_b = lit.reshape(F, FRAME_BITS)[:, 32:].reshape(F, 91, 16).mean(axis=2) >= 0.5
+    lit_b = lit.reshape(F, FRAME_BITS)[:, 32:].reshape(F, 91, 16).sum(axis=2, dtype=cp.int16) >= 8
     Hb = H.reshape(F, FRAME_BITS)[:, 32:].reshape(F, 91, 16)
     w = lit_b[:, :, None].astype(cp.float32)
     rms = cp.sqrt((Hb * Hb * w).sum(axis=(1, 2)) / cp.maximum(w.sum(axis=(1, 2)) * 16, 1.0))

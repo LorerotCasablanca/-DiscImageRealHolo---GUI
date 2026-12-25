@@ -51,7 +51,6 @@ def render_simulated(image: RasterImage, options: DvdStreamingOptions, size: int
     alpha_threshold = int(options.alpha_threshold)
     tone = ToneMapper(options.tone, options.luminance_threshold)
     centre = (size - 1) / 2.0
-    mm_per_pixel = (2 * preview_outer) / (size - 1)
     visible_start = start * float(CHANNEL_BITS_PER_SECTOR) * nm * 1e-6
     visible_end = (start + float(fill)) * CHANNEL_BITS_PER_SECTOR * nm * 1e-6
     visible_start_radius = geometry.radius_at_arc_length_fast(visible_start)
@@ -63,50 +62,69 @@ def render_simulated(image: RasterImage, options: DvdStreamingOptions, size: int
     pixels = size * size
     level_sums = np.zeros(pixels, dtype=np.int64)
     alpha_sums = np.zeros(pixels, dtype=np.int64)
-    workspace = SampleWorkspace(_CHUNK)
+    capacity = min(_CHUNK, total_samples)
+    workspace = SampleWorkspace(capacity)
+    offsets = np.arange(capacity, dtype=np.float64)
+    scratch = np.empty((9, capacity), dtype=np.float64)
     for lo in range(0, total_samples, _CHUNK):
         if should_stop is not None and should_stop():
             raise StopRequested()
         hi = min(lo + _CHUNK, total_samples)
-        k = np.arange(lo, hi, dtype=np.float64)
-        bit = first_bit + ((k + 0.5) * bits_per_sample)
-        arc = bit * nm * 1e-6
-        radius, track_angle = geometry.at_arc_length_fast_array(arc, monotonic=True)
-        polar = -1.0 * track_angle
-        cos_polar = np.cos(polar)
-        sin_polar = np.sin(polar)
-        luminance, alpha = image.sample_disc(radius * cos_polar, radius * sin_polar, sampling_radius, True,
-                                             workspace)
+        bit, arc, radius, polar, *work = scratch[:, :hi - lo]
+        np.add(offsets[:hi - lo], lo, out=bit)
+        bit += 0.5
+        bit *= bits_per_sample
+        bit += first_bit
+        np.multiply(bit, nm, out=arc)
+        arc *= 1e-6
+        geometry.at_arc_length_fast_into(arc, radius, polar, tuple(work))
+        polar *= -1.0
+        cos_polar, sin_polar, px, py, pixel_radius = work
+        np.cos(polar, out=cos_polar)
+        np.sin(polar, out=sin_polar)
+        np.multiply(radius, cos_polar, out=px)
+        np.multiply(radius, sin_polar, out=py)
+        luminance, alpha = image.sample_disc(px, py, sampling_radius, True, workspace)
         keep = alpha >= alpha_threshold
         if not keep.any():
             continue
-        pixel_radius = centre * radius / preview_outer
-        px = np.rint(centre + (pixel_radius * cos_polar))
-        py = np.rint(centre - (pixel_radius * sin_polar))
+        np.multiply(centre, radius, out=pixel_radius)
+        pixel_radius /= preview_outer
+        np.multiply(pixel_radius, cos_polar, out=px)
+        np.multiply(pixel_radius, sin_polar, out=py)
+        px += centre
+        np.subtract(centre, py, out=py)
+        np.rint(px, out=px)
+        np.rint(py, out=py)
         keep &= (px >= 0) & (px < size) & (py >= 0) & (py < size)
         if not keep.any():
             continue
-        index = py[keep].astype(np.int64) * size + px[keep].astype(np.int64)
-        white = tone.use_white(luminance[keep], (bit[keep] / 16.0).astype(np.int64))
-        weight = alpha[keep].astype(np.int64)
-        level_sums += np.bincount(index, weights=np.where(white, 255, 0) * weight, minlength=pixels).astype(np.int64)
-        alpha_sums += np.bincount(index, weights=weight, minlength=pixels).astype(np.int64)
+        selected = slice(None) if keep.all() else keep
+        index = py[selected].astype(np.intp)
+        index *= size
+        index += px[selected].astype(np.intp)
+        white = tone.use_white(luminance[selected], (bit[selected] / 16.0).astype(np.int64))
+        weight = alpha[selected].astype(np.int64)
+        # Repeated hits must accumulate, but each chunk touches only a fraction of the frame.
+        np.add.at(alpha_sums, index, weight)
+        weight *= white
+        np.add.at(level_sums, index, weight)
         if progress is not None:
             progress(hi / total_samples, "Rendering the tone preview")
 
-    rows = np.arange(size, dtype=np.float64)
-    y_mm = (centre - rows) * mm_per_pixel
-    x_mm = (rows - centre) * mm_per_pixel
-    radius_mm = np.sqrt((x_mm[None, :] * x_mm[None, :]) + (y_mm[:, None] * y_mm[:, None]))
-    visible = ~((radius_mm < visible_start_radius) | (radius_mm > visible_end_radius))
     level_sums = level_sums.reshape(size, size)
     alpha_sums = alpha_sums.reshape(size, size)
-    with np.errstate(divide="ignore", invalid="ignore"):
-        level = np.where(alpha_sums == 0, 255,
-                         np.clip((level_sums + alpha_sums // 2) // np.maximum(alpha_sums, 1), 0, 255))
     out = np.zeros((size, size, 4), dtype=np.uint8)
-    out[visible, 0] = out[visible, 1] = out[visible, 2] = level[visible].astype(np.uint8)
-    out[visible, 3] = 255
+    for rows, _, _, radius_mm in _frame_rows(size, preview_outer):
+        visible = (radius_mm >= visible_start_radius) & (radius_mm <= visible_end_radius)
+        level, total = level_sums[rows], alpha_sums[rows]
+        level *= 255
+        level += total // 2
+        np.floor_divide(level, total, out=level, where=total != 0)
+        level[total == 0] = 255
+        level[~visible] = 0
+        out[rows, :, :3] = level[..., None]
+        out[rows, :, 3] = visible * np.uint8(255)
     return out
 
 
@@ -120,29 +138,36 @@ def _frame_coordinates(size: int, half_width_mm: float) -> tuple[np.ndarray, np.
     return x, y, mm_per_pixel
 
 
-def _sample_frame(image: RasterImage, options: DvdStreamingOptions, size: int,
-                  half_width_mm: float) -> tuple[np.ndarray, np.ndarray]:
+def _frame_rows(size: int, half_width_mm: float):
+    """Keep coordinate and blending buffers bounded even for 8192 px previews."""
     x, y, _ = _frame_coordinates(size, half_width_mm)
-    xx = np.broadcast_to(x[None, :], (size, size)).reshape(-1)
-    yy = np.broadcast_to(y[:, None], (size, size)).reshape(-1)
-    rgba = np.empty((size * size, 4), dtype=np.uint8)
-    step = 1 << 18
-    for lo in range(0, size * size, step):
-        rgba[lo:lo + step] = image.sample_disc_rgba(xx[lo:lo + step], yy[lo:lo + step],
-                                                    options.sampling_image_outer_radius_mm)
-    radius = np.sqrt(xx * xx + yy * yy).reshape(size, size)
-    return rgba.reshape(size, size, 4), radius
+    x2 = x * x
+    step = max(1, _CHUNK // size)
+    for start in range(0, size, step):
+        rows = slice(start, start + step)
+        yy = y[rows]
+        yield rows, x, yy, np.sqrt(x2[None, :] + (yy * yy)[:, None])
+
+
+def _sample_frame(image: RasterImage, options: DvdStreamingOptions, size: int, half_width_mm: float):
+    sampling_radius = options.sampling_image_outer_radius_mm
+    for rows, x, y, radius in _frame_rows(size, half_width_mm):
+        rgba = image.sample_disc_rgba(np.tile(x, len(y)), np.repeat(y, size), sampling_radius)
+        yield rows, rgba.reshape(len(y), size, 4), radius
 
 
 def render_target(image: RasterImage, options: DvdStreamingOptions, size: int = 512,
                   outside_alpha: float = 0.25) -> np.ndarray:
     """The picture as the writer samples it, in the frame of ``render_simulated`` (side = 2 x the
     output outer radius). Pixels outside the recorded annulus keep ``outside_alpha`` of their alpha."""
-    rgba, radius = _sample_frame(image, options, size, options.output_outer_radius_mm)
-    outside = (radius < options.inner_radius_mm) | (radius > options.output_outer_radius_mm)
-    alpha = rgba[..., 3]
-    alpha[outside] = np.rint(alpha[outside] * outside_alpha).astype(np.uint8)
-    return rgba
+    out = np.empty((size, size, 4), dtype=np.uint8)
+    outer = options.output_outer_radius_mm
+    for rows, rgba, radius in _sample_frame(image, options, size, outer):
+        outside = (radius < options.inner_radius_mm) | (radius > outer)
+        alpha = rgba[..., 3]
+        alpha[outside] = np.rint(alpha[outside] * outside_alpha).astype(np.uint8)
+        out[rows] = rgba
+    return out
 
 
 def render_layout(image: RasterImage, options: DvdStreamingOptions, size: int = 512,
@@ -151,28 +176,24 @@ def render_layout(image: RasterImage, options: DvdStreamingOptions, size: int = 
     the start of the track (LBA 0, at ``start_angle_degrees`` counter-clockwise from 3 o'clock in
     the picture frame) and the clockwise direction of the spiral."""
     half = DISC_RADIUS_MM
-    rgba, radius = _sample_frame(image, options, size, half)
     inner = options.inner_radius_mm
     out_r = options.output_outer_radius_mm
     geo_r = options.outer_radius_mm
-    base = np.zeros((size, size, 4), dtype=np.float64)
-
-    def fill(mask: np.ndarray, colour: tuple[int, int, int, int]) -> None:
-        base[mask] = colour
-
-    fill((radius <= DISC_RADIUS_MM), (196, 200, 206, 255))                      # disc body
-    fill((radius <= CLAMPING_AREA_RADIUS_MM), (226, 228, 232, 255))            # clamping area / hub
-    fill((radius >= inner) & (radius <= geo_r), (150, 156, 166, 255))          # recordable annulus
-    fill((radius >= inner) & (radius <= out_r), (120, 126, 138, 255))          # written annulus
-    fill((radius < CENTRE_HOLE_RADIUS_MM), (0, 0, 0, 0))                       # centre hole
-    picture = rgba.astype(np.float64)
-    a = picture[..., 3:4] / 255.0
-    inside = ((radius >= inner) & (radius <= out_r))[..., None]
-    a = np.where(inside, a, a * 0.25) * (radius <= DISC_RADIUS_MM)[..., None] * (
-        radius >= CENTRE_HOLE_RADIUS_MM)[..., None]
-    base[..., :3] = picture[..., :3] * a + base[..., :3] * (1 - a)
-    base[..., 3:4] = np.maximum(base[..., 3:4], a * 255)
-    out = Image.fromarray(np.clip(np.rint(base), 0, 255).astype(np.uint8), "RGBA")
+    canvas = np.zeros((size, size, 4), dtype=np.uint8)
+    for rows, rgba, radius in _sample_frame(image, options, size, half):
+        base = canvas[rows]
+        inside = (radius >= inner) & (radius <= out_r)
+        base[radius <= DISC_RADIUS_MM] = (196, 200, 206, 255)
+        base[radius <= CLAMPING_AREA_RADIUS_MM] = (226, 228, 232, 255)
+        base[(radius >= inner) & (radius <= geo_r)] = (150, 156, 166, 255)
+        base[inside] = (120, 126, 138, 255)
+        base[radius < CENTRE_HOLE_RADIUS_MM] = 0
+        a = rgba[..., 3] / 255.0
+        a[~inside] *= 0.25
+        a[(radius > DISC_RADIUS_MM) | (radius < CENTRE_HOLE_RADIUS_MM)] = 0
+        for c in range(3):
+            base[..., c] = np.rint(rgba[..., c] * a + base[..., c] * (1 - a))
+    out = Image.fromarray(canvas, "RGBA")
 
     draw = ImageDraw.Draw(out)
     centre = (size - 1) / 2.0

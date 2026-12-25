@@ -13,7 +13,7 @@ Mixed photo rendering uses the NVIDIA GPU when CUDA is available and enough grap
 Otherwise it uses CPU threads, with the worker count and batch size adjusted to available memory and
 processor count. Both produce byte-identical images: the few GPU samples that last-bit rounding could
 change are recomputed on the CPU. The progress line shows the renderer, for example
-*Writing photos and patch (GPU)*. The environment variable `DDSTUDIO_GPU=0`, which also turns off the
+*Writing photos and patch (GPU)* or *Writing the disc image (GPU)*. The environment variable `DDSTUDIO_GPU=0`, which also turns off the
 other optional GPU paths, forces the CPU.
 
 ## How to look

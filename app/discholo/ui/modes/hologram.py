@@ -310,6 +310,10 @@ class HologramPanel(ModePanel):
         # undo: the panel's settings, the 3D scene's models and the disc list (the Classic photos keep their own)
         self.undo = History(self._undo_capture, self._undo_restore, self._undo_key)
         self._gesture = False
+        self._frame_timer = QTimer(self)
+        self._frame_timer.setSingleShot(True)
+        self._frame_timer.setInterval(33)
+        self._frame_timer.timeout.connect(self._redraw_frame)
         self.setup_view = ImageView("The lamp, the disc and the viewer appear here after a preview.")
         self.setup_view.note = ("Set-up drawing from the engine: where the lamp, the disc and the eyes are. The lamp "
                                 "angle is chosen by the engine unless you set it.")
@@ -895,7 +899,9 @@ class HologramPanel(ModePanel):
         return self.preview_info is not None and self.preview_key == self.settings_key()
 
     def state_key(self):
-        return self._undo_key(self._undo_capture())
+        layers = self._mixed() if not self.holograms else None
+        photos = layers.spec() if layers is not None and layers.photos else None
+        return self._undo_key(self._undo_capture()), photos
 
     def checked(self):
         """With a disc list, Compute makes the list: its whole-disc preview is the check."""
@@ -944,6 +950,7 @@ class HologramPanel(ModePanel):
     def deactivate(self):
         if not self.active:
             return
+        self._gesture_finished()
         self.active = False
         for w in (self.setup_view, self.editor):
             if w is not None and self.ctx.previews.indexOf(w) >= 0:
@@ -958,6 +965,8 @@ class HologramPanel(ModePanel):
                 self.editor = SceneEditor()
                 self.editor.changed.connect(self._edited)
                 self.editor.photos_changed.connect(self._edited)
+                self.editor.patch_drag_started.connect(self._gesture_started)
+                self.editor.patch_drag_finished.connect(self._gesture_finished)
                 self.editor.patch_shift.connect(self._shift_patch)
                 self.editor.restore_patch.connect(self._restore_patch)
             except Exception as e:                                 # noqa: BLE001 - shown in the panel
@@ -1126,10 +1135,19 @@ class HologramPanel(ModePanel):
             w.blockSignals(False)
         self.size.setEnabled(True)
         self.radius.setEnabled(True)
+        self._pending_frame = size, radius, y + 0.5 * p.height_mm + 4
+        if not self._gesture:
+            self._redraw_frame()
+        elif not self._frame_timer.isActive():
+            self._frame_timer.start()
+
+    def _redraw_frame(self):
+        self._frame_timer.stop()
+        size, radius, label_y = self._pending_frame
         self._show_angle()
         self._disc_note()
         self.ctx.canvas.clear_overlays()
-        self._label("estimated footprint: run Preview target", *to_disc(f["cx"], y + 0.5 * p.height_mm + 4, a),
+        self._label("estimated footprint: run Preview target", *to_disc(self.frame["cx"], label_y, self.angle_deg()),
                     "#ff9e64")
         self._draft_corners(size, radius)
         self._draw_mix(None, size, radius)
@@ -1385,8 +1403,15 @@ class HologramPanel(ModePanel):
 
     def _gesture_finished(self):
         if self._gesture:
+            self.flush_pending()
             self._gesture = False
             self.undo.end()
+
+    def flush_pending(self):
+        if self.editor is not None and self.editor.view is not None:
+            self.editor.view.flush_drag()
+        if self._frame_timer.isActive():
+            self._redraw_frame()
 
     @staticmethod
     def _prune_folders(holograms):
@@ -1908,6 +1933,7 @@ class HologramPanel(ModePanel):
 
     # ---- side tasks -----------------------------------------------------------------------------------------
     def preview(self):
+        self.flush_pending()
         if self.ctx.picker.geometry() is None:
             QMessageBox.warning(self, "Preview", "Choose the disc calibration first.")
             return

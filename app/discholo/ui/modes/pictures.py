@@ -5,8 +5,8 @@ import time
 from dataclasses import astuple, replace
 from pathlib import Path
 
-from PySide6.QtCore import QItemSelectionModel, QSize, Qt, Signal
-from PySide6.QtGui import QImageReader, QKeySequence, QPixmap, QShortcut, QTransform
+from PySide6.QtCore import QItemSelectionModel, QSignalBlocker, QSize, Qt, Signal
+from PySide6.QtGui import QImageReader, QKeySequence, QShortcut, QTransform
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QFileDialog,
                                QFormLayout, QGroupBox, QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
                                QMessageBox, QPushButton, QSizePolicy, QVBoxLayout)
@@ -15,7 +15,7 @@ from ... import paths
 from ..compute_tab import ModePanel
 from ..disc_canvas import Placement
 from ..multiview_dialog import MultiViewDialog
-from ..photo_tools import fit_ring, flipped, photo_menu, ring_slot
+from ..photo_tools import fit_ring, flipped, photo_menu, read_thumbnail, ring_slot, thumbnail
 
 LAYER_PLACEMENT = Qt.UserRole + 1
 LAYER_PIXMAP = Qt.UserRole + 2
@@ -230,10 +230,7 @@ class PicturePanel(ModePanel):
             pix = None
             if self.key == "classic":
                 reader = QImageReader(file)
-                size = reader.size()
-                if max(size.width(), size.height()) > 1200:
-                    reader.setScaledSize(size.scaled(QSize(1200, 1200), Qt.KeepAspectRatio))
-                pix = QPixmap.fromImage(reader.read())
+                pix = read_thumbnail(reader)
                 if pix.isNull():
                     QMessageBox.warning(self, "Cannot import image", f"{file}: {reader.errorString()}")
                     return False
@@ -255,7 +252,8 @@ class PicturePanel(ModePanel):
                 if not size.isEmpty():
                     self.position = replace(self.position,
                                             height_mm=self.position.width_mm * size.height() / size.width())
-            self.images.setCurrentRow(0)
+            with QSignalBlocker(self.images):
+                self.images.setCurrentRow(0)
             self._refresh()
         self._commit()
         return True
@@ -502,18 +500,9 @@ class PicturePanel(ModePanel):
             if not self._gesture:
                 self._commit("edit")
 
-    def _target(self, *_):
-        if self.active:
-            if self.key == "classic":
-                item = self.images.item(self._primary) if self._primary >= 0 else None
-                self.ctx.target_view.set_pixmap(item.data(LAYER_PIXMAP) if item else None)
-            else:
-                item = self.images.currentItem()
-                self.ctx.target_view.set_pixmap(self._frame_pixmap(item) if item else None)
-
     @staticmethod
     def _frame_pixmap(item):
-        pix = QPixmap(item.data(Qt.UserRole))
+        pix = thumbnail(item.data(Qt.UserRole))
         p = item.data(LAYER_PLACEMENT)
         if p is not None and (p.rotation_deg or p.flip_h or p.flip_v):
             pix = pix.transformed(QTransform().rotate(p.rotation_deg).scale(-1 if p.flip_h else 1,
@@ -523,7 +512,6 @@ class PicturePanel(ModePanel):
     def _invalidate(self, *_):
         if self.active:
             self.ctx.sim_view.set_pixmap(None)
-            self.preview_btn.setEnabled(self.ctx.picker.geometry() is not None and not self.problems())
             self.changed.emit()
 
     def _moved(self, pos):
@@ -567,7 +555,7 @@ class PicturePanel(ModePanel):
                 pix = self._frame_pixmap(self.images.currentItem() or self.images.item(0)) if files else None
                 canvas.set_pixmap(pix, aspect=self.position.height_mm / max(1e-9, self.position.width_mm))
             canvas.set_placement(self.position, emit=True)
-            self._target()
+            self.ctx.target_view.set_pixmap(pix)
         finally:
             self._refreshing = False
 
@@ -576,7 +564,13 @@ class PicturePanel(ModePanel):
         self._refresh()
 
     def deactivate(self):
+        self._gesture_finished()
         self.active = False
+
+    def validate(self):
+        problems = self.problems()
+        self.preview_btn.setEnabled(self.ctx.picker.geometry() is not None and not problems)
+        return problems
 
     def problems(self):
         files = self._files()

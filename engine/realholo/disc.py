@@ -277,15 +277,13 @@ class DiscEngine:
         samples = []
         for i in range(len(self.blocks)):
             blk = self.load(i)
-            phi = cp.zeros(max(blk.n_pairs, 1), dtype=cp.float32)
             for n, a in enumerate(range(0, blk.F, chunk)):
                 if (n + i) % stride:
                     continue
-                _, _, P = self._field(blk, a, min(blk.F, a + chunk), phi, w)
+                _, _, P = self._field(blk, a, min(blk.F, a + chunk), None, w)
                 v = kernels.box_mean(P, SMOOTH_BITS)[::17]
                 samples.append(cp.asnumpy(v[v > 0]))
-            del blk, phi
-            cp.get_default_memory_pool().free_all_blocks()
+            del blk
         s = np.concatenate(samples) if samples else np.zeros(0)
         return float(np.percentile(s, percentile)) if s.size else 1.0
 
@@ -294,6 +292,7 @@ class DiscEngine:
         point gets. out: an array (F, 91) the bytes go to (a memmap). Returns (power (N,), lit frames)."""
         tab = cprime.Tables()
         efm = FastEfm(cp)
+        dark_plans = cp.asarray(window.DARK_PLANS)
         d = self.design
         ex_lo, ex_hi = d.eyebox_rel
         N = self.n_points
@@ -311,11 +310,11 @@ class DiscEngine:
                 Pm = kernels.box_mean(P, SMOOTH_BITS)
                 del P
                 tgt, mode, forced, _ = cprime.frame_inputs(self, H, Pm, blk.f[a:b], blk.r[a:b], blk.th[a:b],
-                                                           blk.turn[a:b], 0.0, po=True, t_mm=self.t_mm)
-                del H, Pm
-                lit_frames += int((mode == 1).any(axis=1).sum())
+                                                           blk.turn[a:b], 0.0, po=True, t_mm=self.t_mm, geometry=g)
+                del H, Pm, _
+                lit_frames += (mode == 1).any(axis=1).sum()
                 kind = blk.kind[a:b]
-                dark = cp.asarray(window.DARK_PLANS[blk.zone[a:b], kind])
+                dark = dark_plans[cp.asarray(blk.zone[a:b]), cp.asarray(kind)]
                 data, _ = cprime.search(tab, tgt, mode, forced, dark=dark)
                 del tgt, mode, forced, dark
                 lev = efm.encode(data, CATEGORY_OF[kind], np.ones(b - a, dtype=bool))
@@ -334,13 +333,12 @@ class DiscEngine:
                 del g, lev, data
             done += blk.F
             del blk, phi
-            cp.get_default_memory_pool().free_all_blocks()
             if done / max(self.F, 1) >= nxt:
                 el = time.time() - t0
                 self.say(f"  {label}{100 * done / self.F:.0f} % of the frames, {el:.0f} s (about "
                          f"{el * self.F / done - el:.0f} s to go)")
                 nxt = math.floor(done / self.F * 10 + 1) / 10
-        return cp.asnumpy(I), lit_frames
+        return cp.asnumpy(I), int(lit_frames)
 
     def optimize(self, amp_iters=5, amp_lr=0.5, amp_clip=0.7, chunk=20000, s_percentile=99.0, stopper=None):
         """sgd.optimize's amplitude stage, streamed: pass 0 with the amplitudes of the radiances, then amp_iters passes

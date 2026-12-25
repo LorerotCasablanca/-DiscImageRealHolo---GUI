@@ -51,17 +51,15 @@ class FastEfm:
         self.xp = xp
         self.main_word = xp.asarray(T.main_word.astype(np.int32))
         self.main_next = xp.asarray(T.main_next.astype(np.int32) - 1)
-        words = np.arange(65536, dtype=np.uint32)
-        bits = ((words[:, None] >> np.arange(15, -1, -1, dtype=np.uint32)[None, :]) & 1).astype(np.uint8)
-        self.bits = xp.asarray(bits)
-        self.sync = T.sync                                  # [group, primary/secondary, category]
+        self.toggles = xp.asarray(T.levels_from_pit)
+        self.sync = xp.asarray(T.sync[0, 0])
 
     def encode(self, data, category, start_land):
         """data (F, 91) uint8, category (F,) int, start_land (F,) bool -> (F, 1488) int8, +1 land, -1 pit."""
         xp = self.xp
         data = xp.asarray(data)
         F = data.shape[0]
-        sw = xp.asarray(self.sync[0, 0, np.asarray(category if xp is np else xp.asnumpy(xp.asarray(category)))].astype(np.int64))
+        sw = self.sync[xp.asarray(category)]
         words = xp.empty((F, 93), dtype=xp.int32)
         words[:, 0] = (sw >> 16) & 0xFFFF
         words[:, 1] = sw & 0xFFFF
@@ -71,12 +69,13 @@ class FastEfm:
             b = d[:, i]
             words[:, 2 + i] = self.main_word[b, state]
             state = self.main_next[b, state]
-        bits = self.bits[words].reshape(F, 1488)
-        tog = (xp.cumsum(bits, axis=1, dtype=xp.int32) & 1).astype(xp.int8)
-        land = xp.asarray(start_land).astype(xp.int8)[:, None]
-        # level is land (+1) where start_land xor toggles is 1
-        lv = (land ^ tog).astype(xp.int8)
-        return lv * 2 - 1
+        toggles = self.toggles[words]
+        starts = xp.empty_like(words, dtype=xp.uint8)
+        starts[:, 0] = xp.asarray(start_land)
+        starts[:, 1:] = toggles[:, :-1, -1]
+        starts = xp.cumsum(starts, axis=1, dtype=xp.uint8) & 1
+        toggles ^= starts[:, :, None]
+        return toggles.reshape(F, FRAME_BITS).view(xp.int8) * 2 - 1
 
 
 def check_against_engine(n=200, seed=3):

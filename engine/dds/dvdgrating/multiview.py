@@ -429,10 +429,17 @@ class Picture:
         code = self._code[v]
         if (self._code < 0).any() or any((c < 0).any() for c in self._ov_code):
             raise ValueError(f"picture {self.name} has string carriers: put it in a DiscLayout first")
-        for w, c in enumerate(self.carriers):
+        # A payload stretch usually lies on one turn. Only its view's variant map is needed.
+        if self.interleave == "tracks" and n > 2 and v.ndim == 1 and v.size and np.all(v == v[0]):
+            c = self.carriers[v[0]]
             if isinstance(c, CarrierGroup) and c.variant is not None:
-                mine = v == w
-                code = np.where(mine, code + c.variant[j, i], code)
+                code = code + c.variant[j, i]
+        else:
+            for w, c in enumerate(self.carriers):
+                if isinstance(c, CarrierGroup) and c.variant is not None:
+                    mine = v == w
+                    if mine.any():
+                        code = np.where(mine, code + c.variant[j, i], code)
         out = np.where(lit, code, self.off_byte)
         for ov, ov_code in zip(self.overlays, self._ov_code):
             m = (v == ov.view) & (ov.weight[j, i] > 0)

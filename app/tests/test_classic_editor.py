@@ -10,6 +10,7 @@ from PySide6.QtGui import QMouseEvent, QWheelEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialog, QSizePolicy
 
+from discholo.ui import photo_tools
 from discholo.ui.disc_canvas import DiscCanvas, Placement
 from discholo.ui.main_window import MainWindow
 from discholo.ui.mixed_layers import MixedLayers
@@ -182,6 +183,81 @@ def test_arrow_keys_nudge_finely_and_undo_as_one_step(editor):
     assert layers(panel) == first
 
 
+def test_drag_invalidates_now_but_checks_only_the_latest_edit(editor, monkeypatch):
+    canvas, panel, tab = editor.canvas, editor.panel, editor.tab
+    before = layers(panel)
+    panel._previewed = panel.state_key()
+    tab.sim_view.set_pixmap(canvas._source)
+    checks = []
+
+    def problems():
+        checks.append(panel.position.x_mm)
+        return ["Not ready"]
+
+    monkeypatch.setattr(panel, "problems", problems)
+    canvas.gesture_started.emit()
+    for x in range(1, 11):
+        canvas.set_placement(replace(canvas.placement, x_mm=x), emit=True)
+    assert not panel.checked() and tab.sim_view._pix is None
+    assert not checks and layers(panel)[0].x_mm == 10
+    canvas.gesture_finished.emit()
+    assert checks == [10] and not tab.compute_btn.isEnabled()
+    assert panel.history(True) and layers(panel) == before
+
+    checks.clear()
+    canvas.gesture_started.emit()
+    canvas.set_placement(replace(canvas.placement, x_mm=17), emit=True)
+    tab.compute()
+    assert checks == [17] and not tab.busy()
+    canvas.gesture_finished.emit()
+
+
+def test_mixed_moves_save_once_per_drag_and_flush_nudges_on_mode_change(editor, monkeypatch):
+    mixed, canvas = editor.tab.panels["mixed"], editor.canvas
+    mixed.add_from(editor.panel)
+    mixed.preview_key = mixed.state_key()
+    writes = []
+    save = mixed.save
+
+    def record():
+        writes.append(mixed.pictures[0]["placement"]["x_mm"])
+        save()
+
+    monkeypatch.setattr(mixed, "save", record)
+    canvas.gesture_started.emit()
+    for x in range(1, 6):
+        canvas.set_placement(replace(canvas.placement, x_mm=x), emit=True)
+    assert mixed.preview_key is None and not writes
+    canvas.gesture_finished.emit()
+    canvas.gesture_started.emit()
+    canvas.gesture_finished.emit()
+    assert writes == [5]
+    for x in range(6, 10):
+        canvas.set_placement(replace(canvas.placement, x_mm=x), emit=True)
+    assert writes == [5]
+    mixed.switch("classic")
+    assert writes == [5, 9]
+    assert json.loads(mixed.saved.read_text(encoding="utf-8"))["pictures"] == mixed.pictures
+
+
+def test_hologram_drag_flushes_the_final_overlay_and_one_undo_step(editor, monkeypatch):
+    editor.tab.panels["mixed"].switch("hologram")
+    panel, canvas = editor.tab.panel(), editor.canvas
+    panel.auto_size.setChecked(False)
+    panel.auto_radius.setChecked(False)
+    editor.app.processEvents()
+    before = panel.radius.value()
+    draws = []
+    monkeypatch.setattr(panel, "_draw_mix", lambda info, size, radius: draws.append(radius))
+    canvas.gesture_started.emit()
+    for _ in range(5):
+        canvas.set_placement(replace(canvas.placement, y_mm=canvas.placement.y_mm + 1), emit=True)
+    assert panel.radius.value() == before + 5 and not draws
+    canvas.gesture_finished.emit()
+    assert draws == pytest.approx([before + 5])
+    assert panel.history(True) and panel.radius.value() == before
+
+
 def test_distribute_radially_puts_the_bottom_toward_the_centre(editor):
     panel = editor.panel
     panel._canvas_action("select_all")
@@ -266,6 +342,61 @@ def test_mixed_photo_edits_reach_preview_and_worker_spec(editor, tmp_path, monke
     assert [p["x_mm"] for p in mixed.spec()["photos"]] == [18, 15]
     mixed.history(True)
     assert [p["x_mm"] for p in mixed.spec()["photos"]] == [3, 0]
+
+
+def test_mixed_photo_import_and_drag_render_once_without_losing_selection(editor, monkeypatch):
+    mixed = MixedLayers()
+    files = editor.panel._files()
+    mixed.add_files(files[2:])
+    render = mixed.render
+    frames = []
+
+    def draw():
+        render()
+        frames.append(mixed.spec())
+
+    monkeypatch.setattr(mixed, "render", draw)
+    assert not mixed.add_files(files[:2], bottom=True)
+    assert [p["file"] for p in mixed.spec()["photos"]] == files
+    assert len(frames) == 1 and mixed.list.currentRow() == 1
+    mixed.tool.setCurrentIndex(0)
+    mixed.list.setCurrentRow(0)
+    assert mixed.current() == mixed.photos[0][2] and len(frames) == 1
+    before = mixed.spec()
+    mixed.begin_drag()
+    for x in range(10):
+        mixed.move(x, -40)
+    assert mixed.spec()["photos"][0]["x_mm"] == 9 and len(frames) == 1
+    mixed.end_drag()
+    assert len(frames) == 2 and frames[-1] == mixed.spec()
+    assert mixed.history(True) and mixed.spec() == before
+    assert mixed.history(True) and len(mixed.photos) == 1
+
+
+def test_sequence_and_mixed_share_scaled_source_but_not_stale_pixels(editor, tmp_path, monkeypatch):
+    mixed = editor.tab.panels["mixed"]
+    mixed.switch("color")
+    panel = editor.tab.panel()
+    file = tmp_path / "wide.png"
+    Image.new("RGB", (2400, 600), "red").save(file)
+    read = photo_tools.read_thumbnail
+    decodes = []
+
+    def count(reader):
+        decodes.append(reader.fileName())
+        return read(reader)
+
+    monkeypatch.setattr(photo_tools, "read_thumbnail", count)
+    assert panel.add_files([str(file)])
+    panel._edit_selection(lambda p: replace(p, rotation_deg=90))
+    pix = editor.canvas._source
+    assert (pix.width(), pix.height()) == (300, 1200)
+    assert editor.tab.target_view._pix.cacheKey() == pix.cacheKey()
+    spec = panel.picture_spec()
+    assert mixed.pixmap(spec).size() == pix.size() and len(decodes) == 1
+    assert spec["inputs"] == [str(file)] and panel.position.height_mm == panel.position.width_mm / 4
+    Image.new("RGB", (12, 3), "blue").save(file)
+    assert mixed.pixmap(spec).toImage().pixelColor(0, 0).blue() == 255 and len(decodes) == 2
 
 
 @pytest.mark.parametrize("mode", ["lenticular", "color"])

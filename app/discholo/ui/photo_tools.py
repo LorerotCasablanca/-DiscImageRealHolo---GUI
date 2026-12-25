@@ -1,8 +1,37 @@
 """Editing commands shared by disc photo layers and ordered image inputs."""
 import math
 from dataclasses import replace
+from functools import lru_cache
+from pathlib import Path
 
+from PySide6.QtCore import QSize, Qt
+from PySide6.QtGui import QImageReader, QPixmap
 from PySide6.QtWidgets import QMenu
+
+
+def read_thumbnail(reader):
+    limit = QSize(1200, 1200)
+    size = reader.size()
+    if size.width() > limit.width() or size.height() > limit.height():
+        reader.setScaledSize(size.scaled(limit, Qt.KeepAspectRatio).expandedTo(QSize(1, 1)))
+    image = reader.read()
+    if image.width() > limit.width() or image.height() > limit.height():
+        image = image.scaled(limit, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+    return QPixmap.fromImage(image)
+
+
+@lru_cache(maxsize=12)
+def _thumbnail(file, mtime_ns, size):
+    return read_thumbnail(QImageReader(file))
+
+
+def thumbnail(file):
+    """Keep only recently viewed frames, never the full sequence in the list or undo history."""
+    try:
+        stamp = Path(file).stat()
+    except OSError:
+        return QPixmap()
+    return _thumbnail(str(file), stamp.st_mtime_ns, stamp.st_size)
 
 
 def flipped(horizontal):

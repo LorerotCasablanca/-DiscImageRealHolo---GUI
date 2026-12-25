@@ -8,7 +8,7 @@ is a point scatterer and the pupil is a grid:
     U(p) = sum_frames sum_s b(s) exp(i k (|S - L| + |S - E_p|)),        R(Q) = sum_p a(p) U(p) exp(-i k |E_p - Q|)
 
 Summing 1488 bits for every frame and every pupil sample would take days for a few mm2 of disc. Inside a frame the
-phase is ph0 + s d1 + s^2 d2 (as eye.eye_geo), and across the pupil only d1 = k (unit vector to the pupil sample) . t
+phase is ph0 + s d1 + s^2 d2 (as eye.eye_sum), and across the pupil only d1 = k (unit vector to the pupil sample) . t
 changes noticeably, a single number per sample. So per frame
     G(d1) = sum_s b(s) exp(i (lamp phase(s) + (s - s_mid) d1 + s^2 d2_eye))
 is tabulated at M values of d1 spanning the pupil (it is band-limited by the frame's length: M = 48 oversamples it
@@ -49,15 +49,16 @@ extern "C" __global__ void e2_table(const float* q, const signed char* lev, int 
     }
     Gre[t] = sr; Gim[t] = si;
 }
-// one thread per pupil sample: the sum over the frames
+// Each block row processes a separate slice of the frames, reduced in double precision.
 extern "C" __global__ void e2_pupil(const double* Xf, const double* Yf, const double* txf, const double* tyf,
                                     const float* d1_0, const float* inv_dd, const float* Gre, const float* Gim,
                                     int F, int M, const double* px, const double* py, int P, double pz, double k0,
-                                    double s_mid, double* Ure, double* Uim) {
+                                    double s_mid, double2* partial) {
     int p = blockIdx.x * blockDim.x + threadIdx.x;
     if (p >= P) return;
     double x = px[p], y = py[p], sr = 0.0, si = 0.0;
-    for (int f = 0; f < F; f++) {
+    int begin = blockIdx.y * F / gridDim.y, end = (blockIdx.y + 1) * F / gridDim.y;
+    for (int f = begin; f < end; f++) {
         double dx = Xf[f] - x, dy = Yf[f] - y;
         double rr = sqrt(dx * dx + dy * dy + pz * pz);
         double d1 = k0 * (dx * txf[f] + dy * tyf[f]) / rr;
@@ -72,7 +73,33 @@ extern "C" __global__ void e2_pupil(const double* Xf, const double* Yf, const do
         sincos(ph, &sn, &cs);
         sr += gr * cs - gi * sn; si += gr * sn + gi * cs;
     }
-    Ure[p] = sr; Uim[p] = si;
+    partial[blockIdx.y * P + p] = make_double2(sr, si);
+}
+
+extern "C" __global__ void e2_retina(const double2* u, const double* gx, const double* gy, int P,
+                                     const double* qx, const double* qy, int nx, double z2, double k0, double* out) {
+    int pixel = blockIdx.x, t = threadIdx.x;
+    double x = qx[pixel % nx], y = qy[pixel / nx];
+    double sr = 0., si = 0.;
+    for (int p = t; p < P; p += blockDim.x) {
+        double dx = gx[p] - x, dy = gy[p] - y;
+        double r = sqrt(__dadd_rn(dx * dx, dy * dy) + z2);
+        double sn, cs;
+        sincos(fmod(k0 * r, 6.283185307179586), &sn, &cs);
+        sr += u[p].x * cs + u[p].y * sn;
+        si += u[p].y * cs - u[p].x * sn;
+    }
+    extern __shared__ double2 sum[];
+    sum[t] = make_double2(sr, si);
+    __syncthreads();
+    for (int step = blockDim.x / 2; step; step /= 2) {
+        if (t < step) {
+            sum[t].x += sum[t + step].x;
+            sum[t].y += sum[t + step].y;
+        }
+        __syncthreads();
+    }
+    if (t == 0) out[pixel] = sum[0].x * sum[0].x + sum[0].y * sum[0].y;
 }
 '''
 _MOD = None
@@ -108,7 +135,7 @@ class Eye2D:
         self.s_mid = 0.5 * (FRAME_BITS - 1) * t_mm
 
     def _phase(self, point):
-        """ph0 (mod 2 pi), d1, d2 of the path frame's first bit -> point (eye.eye_geo), and the distance."""
+        """ph0 (mod 2 pi), d1, d2 of the path frame's first bit -> point (eye.eye_sum), and the distance."""
         k0 = self.d.k0
         dx, dy = self.X - point[0], self.Y - point[1]
         rr = np.sqrt(dx * dx + dy * dy + point[2] ** 2)
@@ -119,37 +146,47 @@ class Eye2D:
     def pupil_field(self, levels, eye_dx_mm, px, py, chunk=20000):
         """U (P,) complex128 (numpy) at the pupil samples (px, py) (offsets from the eye's centre) of an eye moved
         eye_dx_mm sideways. levels(a, b) -> (b - a, 1488) int8 on the card."""
+        return cp.asnumpy(self.pupil_fields(levels, [eye_dx_mm], px, py, chunk)[0])
+
+    def pupil_fields(self, levels, eyes, px, py, chunk=20000):
+        """Complex128 fields on the card, sharing each chunk's recording chain across eyes."""
         d = self.d
         k0 = d.k0
         F, M = self.r.size, self.M
-        ex, ey, ez = d.eye(eye_dx_mm)
-        ph_l, d1_l, d2_l, _ = self._phase(d.lamp())
-        _, d1_c, d2_c, rr = self._phase((ex, ey, ez))
+        lamp = np.stack(self._phase(d.lamp())[:3], axis=1).astype(np.float32)
         reach = 1.05 * float(np.hypot(px, py).max()) + 0.05
-        half = k0 * reach / rr
-        d1_0 = (d1_c - half).astype(np.float32)
-        dd = (2.0 * half / (M - 1)).astype(np.float32)
-        Gre = cp.empty(F * M, dtype=cp.float32)
-        Gim = cp.empty(F * M, dtype=cp.float32)
+        params = []
+        for dx in eyes:
+            ex, ey, ez = d.eye(dx)
+            _, d1_c, d2_c, rr = self._phase((ex, ey, ez))
+            half = k0 * reach / rr
+            params.append((cp.asarray(ex + np.asarray(px, dtype=np.float64)), cp.asarray(ey + np.asarray(py, dtype=np.float64)),
+                           np.float64(ez), (d1_c - half).astype(np.float32), (2 * half / (M - 1)).astype(np.float32),
+                           d2_c.astype(np.float32)))
+        P = int(np.size(px))
+        fields = cp.zeros((len(eyes), P), dtype=cp.complex128)
         mod = _mod()
+        table, pupil = mod.get_function("e2_table"), mod.get_function("e2_pupil")
         for a in range(0, F, chunk):
             b = min(F, a + chunk)
-            n = (b - a) * M
-            q = cp.asarray(np.stack([ph_l[a:b], d1_l[a:b], d2_l[a:b]], 1).astype(np.float32).ravel())
-            mod.get_function("e2_table")(((n + 127) // 128,), (128,),
-                                         (q, levels(a, b), np.int32(b - a), np.int32(M), np.float32(self.t_mm),
-                                          np.float32(self.s_mid), cp.asarray(d1_0[a:b]), cp.asarray(dd[a:b]),
-                                          cp.asarray(d2_c[a:b].astype(np.float32)), Gre[a * M:b * M], Gim[a * M:b * M]))
-        P = int(np.size(px))
-        Ure = cp.zeros(P, dtype=cp.float64)
-        Uim = cp.zeros(P, dtype=cp.float64)
-        mod.get_function("e2_pupil")(((P + 63) // 64,), (64,),
-                                     (cp.asarray(self.X), cp.asarray(self.Y), cp.asarray(self.tx), cp.asarray(self.ty),
-                                      cp.asarray(d1_0), cp.asarray((1.0 / dd).astype(np.float32)), Gre, Gim, np.int32(F),
-                                      np.int32(M), cp.asarray(ex + np.asarray(px, dtype=np.float64)),
-                                      cp.asarray(ey + np.asarray(py, dtype=np.float64)), np.int32(P), np.float64(ez),
-                                      np.float64(k0), np.float64(self.s_mid), Ure, Uim))
-        return cp.asnumpy(Ure) + 1j * cp.asnumpy(Uim)
+            n = b - a
+            lev, q = levels(a, b), cp.asarray(lamp[a:b])
+            geo = tuple(cp.asarray(v[a:b]) for v in (self.X, self.Y, self.tx, self.ty))
+            Gre, Gim = cp.empty((2, n * M), dtype=cp.float32)
+            # Keep partial sums below 64 MiB even for unusually large tiles.
+            slices = min((n + 255) // 256, max(1, (64 << 20) // (16 * P)))
+            partial = cp.empty((slices, P), dtype=cp.complex128)
+            for i, (gx, gy, ez, d1, step, d2) in enumerate(params):
+                start, dd = cp.asarray(d1[a:b]), cp.asarray(step[a:b])
+                table(((n * M + 127) // 128,), (128,),
+                      (q, lev, np.int32(n), np.int32(M), np.float32(self.t_mm), np.float32(self.s_mid),
+                       start, dd, cp.asarray(d2[a:b]), Gre, Gim))
+                pupil(((P + 63) // 64, slices), (64,),
+                      (*geo, start, cp.asarray(1.0 / step[a:b]), Gre, Gim, np.int32(n), np.int32(M), gx, gy,
+                       np.int32(P), ez, np.float64(k0), np.float64(self.s_mid), partial))
+                fields[i] += partial.sum(axis=0)
+            del lev, partial, Gre, Gim
+        return fields
 
     def retina(self, U, px, py, eye_dx_mm, focus_depth_mm, xa, ya):
         """|R|^2 (ya, xa) for an eye focused focus_depth_mm behind the disc; xa, ya: where the line of sight crosses
@@ -157,12 +194,16 @@ class Eye2D:
         d = self.d
         ex, ey, D = d.eye(eye_dx_mm)
         zf = D + focus_depth_mm
-        gx, gy = cp.asarray(ex + px), cp.asarray(ey + py)
-        u = cp.asarray(U)
-        qx = cp.asarray(ex + (np.asarray(xa) - ex) * zf / D)
-        out = np.zeros((len(ya), len(xa)))
-        for i, yv in enumerate(ya):
-            qy = ey + (yv - ey) * zf / D
-            dist = cp.sqrt((gx[:, None] - qx[None, :]) ** 2 + (gy[:, None] - qy) ** 2 + zf * zf)
-            out[i] = cp.asnumpy(cp.abs((u[:, None] * cp.exp(-1j * cp.mod(d.k0 * dist, 2 * np.pi))).sum(axis=0)) ** 2)
-        return out
+        gx, gy = cp.asarray(ex + np.asarray(px, dtype=np.float64)), cp.asarray(ey + np.asarray(py, dtype=np.float64))
+        u = cp.asarray(U, dtype=cp.complex128, order="C")
+        if gx.shape != gy.shape or u.shape != gx.shape or u.ndim != 1:
+            raise ValueError("Expected one complex field value per pupil sample.")
+        qx = cp.asarray(ex + (np.asarray(xa, dtype=np.float64) - ex) * zf / D)
+        qy = cp.asarray(ey + (np.asarray(ya, dtype=np.float64) - ey) * zf / D)
+        out = cp.empty((len(ya), len(xa)), dtype=cp.float64)
+        threads = 128
+        if out.size:
+            _mod().get_function("e2_retina")((out.size,), (threads,),
+                                              (u, gx, gy, np.int32(u.size), qx, qy, np.int32(len(xa)),
+                                               np.float64(zf * zf), np.float64(d.k0), out), shared_mem=16 * threads)
+        return cp.asnumpy(out)

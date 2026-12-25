@@ -73,7 +73,7 @@ __device__ __forceinline__ float prof_at(const float* prof, int j, int K, float 
 extern "C" __global__ void rh_field(const float* g, int F, float t_mm, const int* pstart, const int* pj,
                                     const float* phi, const float4* pt, const float* w, float half_row, float ex_lo,
                                     float ex_hi, float eye_z, float k0, float rho0, const float* prof, int K,
-                                    float* H, float* P) {
+                                    float* H, float* P, int demand_only) {
     long long i = (long long)blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= (long long)F * 1488) return;
     int f = (int)(i / 1488), s = (int)(i % 1488);
@@ -93,17 +93,20 @@ extern "C" __global__ void rh_field(const float* g, int F, float t_mm, const int
         float dY = y - a.y;
         float rho = sqrtf(dX * dX + dY * dY + d * d);
         float A = w[j] * sqrtf(rho0 / rho) * prof_at(prof, j, K, (xe - ex_lo) * inv_box);
+        pw += A * A;
+        if (demand_only) continue;
         float ph = (d > 0.f ? k0 : -k0) * rho;
         ph -= TWO_PI * rintf(ph * (1.f / TWO_PI));
         ph += phi[p];
         float sn, cs;
         __sincosf(ph, &sn, &cs);
-        sr += A * cs; si += A * sn; pw += A * A;
+        sr += A * cs; si += A * sn;
     }
+    P[i] = pw;
+    if (demand_only) return;
     float sl, cl;
     __sincosf(phl, &sl, &cl);
     H[i] = sr * cl + si * sl;
-    P[i] = pw;
 }
 
 extern "C" __global__ void rh_back(const float* g, const signed char* lev, int f0, const int* pf, int p0, int n,
@@ -146,10 +149,14 @@ extern "C" __global__ void rh_back(const float* g, const signed char* lev, int f
 extern "C" __global__ void rh_grad(const float* g, int F, float t_mm, const int* pstart, const int* pj,
                                    const float4* pt, float half_row, float ex_lo, float ex_hi, float eye_z, float k0,
                                    float rho0, const float* prof, int K, int bbase, const float* bre,
-                                   const float* bim, float* G) {
+                                   const float* bim, float* G, const unsigned char* mode, int masked) {
     long long i = (long long)blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= (long long)F * 1488) return;
     int f = (int)(i / 1488), s = (int)(i % 1488);
+    if (masked && (s < 32 || mode[f * 91 + (s - 32) / 16] != 1)) {
+        G[i] = 0.f;
+        return;
+    }
     const float* q = g + 8 * f;
     float x, y, phl;
     bit_at(q, s, t_mm, &x, &y, &phl);
@@ -174,6 +181,31 @@ extern "C" __global__ void rh_grad(const float* g, int F, float t_mm, const int*
         acc += amp * (bre[p - bbase] * cs + bim[p - bbase] * sn);
     }
     G[i] = acc;
+}
+
+// Pad each 32 samples so adjacent lanes' 32-sample runs use different banks.
+__device__ __forceinline__ int padded(int i) { return i + (i >> 5); }
+
+extern "C" __global__ void box_tile(const float* x, long long n, int w, float* out) {
+    extern __shared__ float tile[];
+    int lane = threadIdx.x, count = blockDim.x * 32;
+    long long base = (long long)blockIdx.x * count;
+    float* result = tile + padded(count + w);
+    for (int i = lane; i < count + w; i += blockDim.x) {
+        long long j = base + i - w / 2;
+        tile[padded(i)] = x[j < 0 ? 0 : (j >= n ? n - 1 : j)];
+    }
+    __syncthreads();
+    int start = lane * 32;
+    double s = 0.0, inv = 1.0 / w;
+    for (int i = start; i < start + w; i++) s += (double)tile[padded(i)];
+    for (int i = start; i < start + 32; i++) {
+        result[padded(i)] = (float)(s * inv);
+        s += (double)tile[padded(i + w)] - (double)tile[padded(i)];
+    }
+    __syncthreads();
+    for (int i = lane; i < count && base + i < n; i += blockDim.x)
+        out[base + i] = result[padded(i)];
 }
 
 extern "C" __global__ void box_mean(const float* x, long long n, int w, int lo, int per, float* out) {
@@ -208,11 +240,11 @@ def module():
 _DUMMY = None
 
 
-def _prof(prof):
-    """The profile array for a kernel, or a one-element placeholder when there is none (K = 0)."""
+def _optional(array):
+    """A device pointer for an optional array whose reads are guarded by a kernel flag."""
     global _DUMMY
-    if prof is not None:
-        return prof
+    if array is not None:
+        return array
     if _DUMMY is None:
         _DUMMY = cp.zeros(1, dtype=cp.float32)
     return _DUMMY
@@ -231,14 +263,16 @@ def frame_geometry(r_f, th_f, center, lamp, k0, theta_ref=0.0):
 
 def field(g, F, t_mm, pstart, pj, phi, pt, w, half_row, ex_lo, ex_hi, eye_z, k0, rho0, prof=None, n_prof=0):
     """H, P (cupy float32, F * 1488) of F frames; pstart: (F + 1,) int32 global pair offsets of these frames.
-    prof: (N * n_prof,) float32 view profiles of the points (None: every point the same towards every eye)."""
+    prof: (N * n_prof,) float32 view profiles of the points (None: every point the same towards every eye).
+    With phi=None only demand P is needed for scaling; no fringe buffer or phase sums."""
     n = F * FRAME_BITS
-    H = cp.empty(n, dtype=cp.float32)
+    H = cp.empty(n, dtype=cp.float32) if phi is not None else None
     P = cp.empty(n, dtype=cp.float32)
     module().get_function("rh_field")(((n + 255) // 256,), (256,),
-                                      (g, np.int32(F), np.float32(t_mm), pstart, pj, phi, pt, w, np.float32(half_row),
+                                      (g, np.int32(F), np.float32(t_mm), pstart, pj, _optional(phi), pt, w, np.float32(half_row),
                                        np.float32(ex_lo), np.float32(ex_hi), np.float32(eye_z), np.float32(k0),
-                                       np.float32(rho0), _prof(prof), np.int32(n_prof if prof is not None else 0), H, P))
+                                       np.float32(rho0), _optional(prof), np.int32(n_prof if prof is not None else 0),
+                                       _optional(H), P, np.int32(phi is None)))
     return H, P
 
 
@@ -251,21 +285,25 @@ def back(g, lev, f0, pf, p0, n, pj, pt, half_row, ex_lo, ex_hi, eye_z, k0, rho0,
     module().get_function("rh_back")(((n + 127) // 128,), (128,),
                                      (g, lev, np.int32(f0), pf, np.int32(p0), np.int32(n), pj, pt, np.float32(half_row),
                                       np.float32(ex_lo), np.float32(ex_hi), np.float32(eye_z), np.float32(k0),
-                                      np.float32(rho0), np.float32(t_mm), _prof(prof),
+                                      np.float32(rho0), np.float32(t_mm), _optional(prof),
                                       np.int32(n_prof if prof is not None else 0), np.int32(out_base), Vre, Vim, K2))
 
 
 def grad(g, F, t_mm, pstart, pj, pt, half_row, ex_lo, ex_hi, eye_z, k0, rho0, beta_re, beta_im, prof=None,
-         n_prof=0, beta_base=0):
+         n_prof=0, beta_base=0, mode=None):
     """G (cupy float32, F * 1488) = sum_p Re{beta_p c_p(s)} over the pairs of each bit's frame (see rh_grad); beta
-    of pair p at beta_re[p - beta_base]."""
+    of pair p at beta_re[p - beta_base]. With mode, return zero outside SGD's trainable bytes."""
     n = F * FRAME_BITS
+    if mode is not None:
+        if mode.shape != (F, 91):
+            raise ValueError("Expected one mode per byte of each frame.")
+        mode = cp.ascontiguousarray(mode, dtype=cp.uint8)
     G = cp.empty(n, dtype=cp.float32)
     module().get_function("rh_grad")(((n + 255) // 256,), (256,),
                                      (g, np.int32(F), np.float32(t_mm), pstart, pj, pt, np.float32(half_row),
                                       np.float32(ex_lo), np.float32(ex_hi), np.float32(eye_z), np.float32(k0),
-                                      np.float32(rho0), _prof(prof), np.int32(n_prof if prof is not None else 0),
-                                      np.int32(beta_base), beta_re, beta_im, G))
+                                      np.float32(rho0), _optional(prof), np.int32(n_prof if prof is not None else 0),
+                                      np.int32(beta_base), beta_re, beta_im, G, _optional(mode), np.int32(mode is not None)))
     return G
 
 
@@ -274,9 +312,20 @@ BOX_PER_THREAD = 32
 
 def box_mean(x, width):
     """Running mean over `width` samples (ends repeated), as dvdgrating.holo.post._box_mean."""
+    if width <= 0:
+        raise ValueError("The smoothing width must be positive.")
     x = cp.ascontiguousarray(x, dtype=cp.float32)
     out = cp.empty_like(x)
     m = x.size
+    if not m:
+        return out
+    if width <= 256:
+        block = 128
+        count = block * BOX_PER_THREAD
+        size = 2 * count + width
+        module().get_function("box_tile")(((m + count - 1) // count,), (block,),
+                                           (x, np.int64(m), np.int32(width), out), shared_mem=(size + size // 32) * 4)
+        return out
     threads = (m + BOX_PER_THREAD - 1) // BOX_PER_THREAD
     module().get_function("box_mean")(((threads + 255) // 256,), (256,),
                                       (x, np.int64(m), np.int32(width), np.int32(width // 2), np.int32(BOX_PER_THREAD), out))

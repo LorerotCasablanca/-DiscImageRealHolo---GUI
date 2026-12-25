@@ -101,7 +101,7 @@ def plan(boxes, preset, spiral, total_sectors, theta_ref=0.0):
     n_blocks = total_sectors // 16
     n_frames = n_blocks * FRAMES_PER_BLOCK
     far, mid = (busy(boxes, preset, spiral, n_frames, m, theta_ref) for m in RESERVE_MM)
-    near = busy(boxes, preset, spiral, n_frames, DARK_MARGIN_MM, theta_ref)
+    near = mid if DARK_MARGIN_MM == RESERVE_MM[1] else busy(boxes, preset, spiral, n_frames, DARK_MARGIN_MM, theta_ref)
     free_rows = np.zeros((n_blocks, 2, NPO), dtype=np.int16)
     want = np.zeros((n_blocks, 2, NPO), dtype=np.int16)
     m = np.zeros((n_blocks, 2), dtype=np.int32)

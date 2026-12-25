@@ -4,8 +4,8 @@ import json
 import math
 from pathlib import Path
 
-from PySide6.QtCore import QSignalBlocker
-from PySide6.QtGui import QPixmap, QTransform
+from PySide6.QtCore import QSignalBlocker, QTimer
+from PySide6.QtGui import QTransform
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QHBoxLayout, QLabel, QListWidget, QMessageBox, QPushButton,
                                QVBoxLayout)
 
@@ -13,6 +13,7 @@ from ... import paths
 from ..compute_tab import ModePanel
 from ..disc_canvas import Placement
 from ..history import History
+from ..photo_tools import thumbnail
 from ..widgets import ImageView
 from .hologram import POSITIONS, SCRIPT, clock, footprint, overlap, to_disc
 
@@ -32,6 +33,10 @@ class MixedPanel(ModePanel):
         self.include = QCheckBox()
         self.include.setChecked(True)
         self.saved = paths.user_dir() / "mixed-disc.json"
+        self._save_timer = QTimer(self)
+        self._save_timer.setSingleShot(True)
+        self._save_timer.setInterval(250)
+        self._save_timer.timeout.connect(self.save)
         self.layout_view = ImageView()
         self.layout_view.note = "Mixed DVD layout: picture first frames and measured hologram positions."
         self.preview_btn = QPushButton("Preview mixed disc")
@@ -105,12 +110,17 @@ class MixedPanel(ModePanel):
         self.refresh(state["row"])
 
     def save(self):
+        self._save_timer.stop()
         try:
             temp = self.saved.with_suffix(".tmp")
             temp.write_text(json.dumps(self.capture(), indent=2), encoding="utf-8")
             temp.replace(self.saved)
         except OSError as exc:
             QMessageBox.warning(self, "Cannot save mixed disc", str(exc))
+
+    def flush_pending(self):
+        if self._save_timer.isActive() or self.undo.busy:
+            self.save()
 
     def commit(self, *_):
         self.refresh(self.list.currentRow())
@@ -178,6 +188,8 @@ class MixedPanel(ModePanel):
 
     def deactivate(self):
         if self.active:
+            self.end()
+            self.flush_pending()
             self.active = False
             self.ctx.previews.removeTab(self.ctx.previews.indexOf(self.layout_view))
 
@@ -197,13 +209,14 @@ class MixedPanel(ModePanel):
 
     def select(self, rows, row):
         if self.active:
-            self.list.setCurrentRow(row)
-            if len(rows) != 1:
+            if row != self.list.currentRow():
+                self.list.setCurrentRow(row)
+            elif len(rows) != 1:
                 self.draw()
 
     @staticmethod
     def pixmap(item):
-        pix = QPixmap(item["inputs"][0])
+        pix = thumbnail(item["inputs"][0])
         if item.get("input_transforms"):
             p = item["input_transforms"][0]
             pix = pix.transformed(QTransform().rotate(p["rotation_deg"]).scale(
@@ -253,11 +266,11 @@ class MixedPanel(ModePanel):
 
     def begin(self):
         if self.active:
+            self.flush_pending()
             self.undo.begin()
 
     def end(self):
-        if self.active and self.undo.busy:
-            self.undo.end()
+        if self.active and self.undo.end():
             self.save()
 
     def moved(self, p):
@@ -266,7 +279,7 @@ class MixedPanel(ModePanel):
             self.pictures[row]["placement"] = p.to_dict()
             self.list.item(row).setText(self.label(row))
             if self.undo.commit(("move", row)):
-                self.save()
+                self._save_timer.start()
             self.invalidate()
 
     def move_clock(self, index):
@@ -276,6 +289,7 @@ class MixedPanel(ModePanel):
             p = copy.copy(self.ctx.canvas.placement)
             p.x_mm, p.y_mm = to_disc(0, math.hypot(p.x_mm, p.y_mm) or 41, angle)
             self.ctx.canvas.set_placement(p, emit=True)
+            self.flush_pending()
 
     def problems(self):
         if not self.pictures:
@@ -296,10 +310,11 @@ class MixedPanel(ModePanel):
                 near, far = p.radial_extent()
                 if near >= g.outer_mm or far <= g.inner_mm:
                     return [f"Picture {i}: no part lies inside the writable ring."]
+            corners = p.corners()
             for j, other in enumerate(boxes, 1):
-                if overlap(p.corners(), other):
+                if overlap(corners, other):
                     return [f"Pictures {j} and {i} overlap. Move or resize one."]
-            boxes.append(p.corners())
+            boxes.append(corners)
         return self.holo._disc_inputs() if self.entries() else []
 
     def warnings(self):

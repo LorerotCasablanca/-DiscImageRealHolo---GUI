@@ -29,13 +29,13 @@ except ImportError:                                   # pragma: no cover
 _SRC = r'''
 #define TWO_PI 6.283185307179586f
 // one thread per (frame, pupil sample): phase of lamp -> first bit -> pupil sample and its derivatives (double)
-extern "C" __global__ void eye_geo(const double* r_f, const double* th_f, int F, double theta_ref,
-                                   const double* lamp, const double* ex, int np, double ey, double ez, double k0,
-                                   float* q) {
+extern "C" __global__ void eye_sum(const double* r_f, const double* th_f, int F, const double* lamp,
+                                   const double* ex, int np, double ey, double ez, double k0,
+                                   const signed char* lev, const int* ybin, float t_mm, float* Ure, float* Uim) {
     long long t = (long long)blockIdx.x * blockDim.x + threadIdx.x;
     if (t >= (long long)F * np) return;
     int f = (int)(t / np), p = (int)(t % np);
-    double r = r_f[f], phi = th_f[f] - theta_ref;
+    double r = r_f[f], phi = th_f[f];
     double X = r * sin(phi), Y = r * cos(phi);
     double tx = cos(phi), ty = -sin(phi);
     double ph = 0.0, d1 = 0.0, d2 = 0.0;
@@ -46,22 +46,13 @@ extern "C" __global__ void eye_geo(const double* r_f, const double* th_f, int F,
         double cc = (1.0 - gg * gg) / rr - (dx * X + dy * Y) / (r * r * rr);
         ph += k0 * rr; d1 += k0 * gg; d2 += 0.5 * k0 * cc;
     }
-    q[3 * t + 0] = (float)fmod(ph, 6.283185307179586); q[3 * t + 1] = (float)d1; q[3 * t + 2] = (float)d2;
-}
-// one thread per (frame, pupil sample): the frame's contribution, added into its vertical bin
-extern "C" __global__ void eye_sum(const float* q, const signed char* lev, const int* ybin, int F, int np, float t_mm,
-                                   float* Ure, float* Uim) {
-    long long t = (long long)blockIdx.x * blockDim.x + threadIdx.x;
-    if (t >= (long long)F * np) return;
-    int f = (int)(t / np), p = (int)(t % np);
+    float ph0 = (float)fmod(ph, 6.283185307179586);
     int yb = ybin[f];
-    if (yb < 0) return;
-    const float* g = q + 3 * t;
     const signed char* b = lev + (long long)f * 1488;
     float sr = 0.f, si = 0.f;
     for (int s = 0; s < 1488; s++) {
         float ds = s * t_mm;
-        float ph = g[0] + ds * (g[1] + ds * g[2]);
+        float ph = ph0 + ds * ((float)d1 + ds * (float)d2);
         ph -= TWO_PI * rintf(ph * (1.f / TWO_PI));
         float sn, cs;
         __sincosf(ph, &sn, &cs);
@@ -106,37 +97,49 @@ class EyeSim:
                     eye_dy_mm=0.0):
         """U (ny, np) complex64 on the card for an eye moved eye_dx_mm sideways; eye_dy_mm: the height of this row
         of pupil samples above the eye's centre (a two-dimensional pupil is a stack of such rows)."""
+        return next(self.pupil_fields(levels, [(eye_dx_mm, wavelength_nm)], lamp, chunk, frame_mask, eye_dy_mm))
+
+    def pupil_fields(self, levels, views, lamp=None, chunk=20000, frame_mask=None, eye_dy_mm=0.0, progress=None):
+        """Accumulate a batch of (eye, wavelength) fields from one pass over the selected frames."""
         d = self.d
-        lam = (wavelength_nm or d.wavelength_nm) * 1e-6
-        k0 = 2 * math.pi / lam
-        lamp = np.asarray(lamp if lamp is not None else d.lamp(), dtype=np.float64)
-        ex, ey, ez = d.eye(eye_dx_mm)
-        ey += eye_dy_mm
-        exs = cp.asarray(ex + self.xp)
-        Ure = cp.zeros(self.ny * self.np, dtype=cp.float32)
-        Uim = cp.zeros(self.ny * self.np, dtype=cp.float32)
-        mod = _mod()
+        lamp = cp.asarray(lamp if lamp is not None else d.lamp(), dtype=cp.float64)
+        params = []
+        for dx, wavelength in views:
+            ex, ey, ez = d.eye(dx)
+            k0 = 2 * math.pi / ((wavelength or d.wavelength_nm) * 1e-6)
+            params.append((cp.asarray(ex + self.xp), np.float64(ey + eye_dy_mm), np.float64(ez), np.float64(k0)))
+        fields = cp.zeros((len(params), 2, self.ny, self.np), dtype=cp.float32)
+        add = _mod().get_function("eye_sum")
         F = self.r.size
         for a in range(0, F, chunk):
+            if a and progress is not None:
+                progress(a, F)
             b = min(F, a + chunk)
-            yb = self.ybin_of[a:b].copy()
+            valid = self.ybin_of[a:b] >= 0
             if frame_mask is not None:
-                yb[~frame_mask[a:b]] = -1
-            if np.all(yb < 0):
+                valid &= frame_mask[a:b]
+            n = np.count_nonzero(valid)
+            if not n:
                 continue
-            n = b - a
-            q = cp.empty(n * self.np * 3, dtype=cp.float32)
-            m = n * self.np
-            mod.get_function("eye_geo")(((m + 127) // 128,), (128,),
-                                        (cp.asarray(self.r[a:b], dtype=cp.float64), cp.asarray(self.th[a:b], dtype=cp.float64),
-                                         np.int32(n), np.float64(0.0), cp.asarray(lamp), exs, np.int32(self.np),
-                                         np.float64(ey), np.float64(ez), np.float64(k0), q))
-            lev = levels(a, b)
-            mod.get_function("eye_sum")(((m + 127) // 128,), (128,),
-                                        (q, lev, cp.asarray(yb.astype(np.int32)), np.int32(n), np.int32(self.np),
-                                         np.float32(self.t_mm), Ure, Uim))
-            del q, lev
-        return (Ure + 1j * Uim).reshape(self.ny, self.np).astype(cp.complex64)
+            if n == b - a:
+                active = slice(None)
+                lev = levels(a, b)
+            else:
+                active = np.flatnonzero(valid)
+                if hasattr(levels, "selected"):
+                    lev = levels.selected(a, b, active)
+                else:
+                    lev = levels(a, b)[cp.asarray(active)]
+            r = cp.asarray(self.r[a:b][active], dtype=cp.float64)
+            th = cp.asarray(self.th[a:b][active], dtype=cp.float64)
+            yb = cp.asarray(self.ybin_of[a:b][active], dtype=cp.int32)
+            grid = ((n * self.np + 127) // 128,)
+            for i, (exs, ey, ez, k0) in enumerate(params):
+                add(grid, (128,), (r, th, np.int32(n), lamp, exs, np.int32(self.np), ey, ez, k0, lev, yb, np.float32(self.t_mm),
+                                   fields[i, 0], fields[i, 1]))
+            del lev
+        for i in range(len(params)):
+            yield fields[i, 0] + 1j * fields[i, 1]
 
     def retina(self, U, x_range, nx, focus_depth_mm, eye_dx_mm=0.0, wavelength_nm=None):
         """|R|^2 (ny, nx) numpy: the image for an eye focused focus_depth_mm behind the disc (negative: in front),

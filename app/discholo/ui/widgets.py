@@ -103,7 +103,12 @@ class ImageView(QLabel):
         self.setText(placeholder)
 
     def set_pixmap(self, pix):
-        self._pix = pix if pix is not None and not pix.isNull() else None
+        pix = pix if pix is not None and not pix.isNull() else None
+        if pix is None and self._pix is None and self.text() == self.placeholder:
+            return
+        if pix is not None and self._pix is not None and pix.cacheKey() == self._pix.cacheKey():
+            return
+        self._pix = pix
         if self._pix is None:
             self.clear()
             self.setText(self.placeholder)

@@ -1,10 +1,12 @@
 """Multi-view pictures: frames from a GIF (views_worker) and the Lenticular panel's Make views button."""
+import hashlib
 import json
 import os
 import subprocess
 import sys
 from dataclasses import replace
 from pathlib import Path
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
@@ -17,7 +19,7 @@ from discholo.ui.main_window import MainWindow
 from discholo.ui.multiview_dialog import MultiViewDialog
 
 DDS = Path(__file__).resolve().parents[2] / "engine" / "dds"
-OWN = ("dvdgrating", "views_worker")
+OWN = ("dvdgrating", "views_worker", "dds_worker")
 
 
 @pytest.fixture
@@ -133,6 +135,7 @@ def test_dds_preview_clips_oversized_pictures(lenticular, tmp_path, mode, effect
                             capture_output=True, text=True, timeout=60,
                             env={**os.environ, "DISCHOLO_USER_DIR": str(tmp_path)})
     assert result.returncode == 0, result.stdout + result.stderr
+    assert (tmp_path / "random_data_psd.npz").is_file()  # later workers read the channel spectrum from it
     with Image.open(tmp_path / "oversized.previews" / "simulated.png") as image:
         eyes = np.asarray(image)
     for eye in np.split(eyes, 2, axis=1):
@@ -140,6 +143,82 @@ def test_dds_preview_clips_oversized_pictures(lenticular, tmp_path, mode, effect
         assert not row[0].any() and not row[-1].any()  # beyond the edge
         assert not row[len(row) // 2].any()            # inside the hub
         assert row[len(row) // 4].any()                # at about 35 mm
+
+
+def test_dds_exports_build_once_from_disk_and_share_only_the_response(views_worker, tmp_path, monkeypatch):
+    import dds_worker
+    from dvdgrating import export, frames, gpu, project, viewing
+
+    monkeypatch.setattr(gpu, "card", lambda: None)
+    monkeypatch.setattr(export, "resolve_jobs", lambda jobs: 1)
+    job = dict(media="dvd-r", output_dir=str(tmp_path), calibration="test", media_ids=[],
+               geometry=dict(id="tiny", inner_mm=24, outer_mm=58, total_sectors=512))
+
+    def stereo(y, grey):
+        path = tmp_path / f"{grey}.png"
+        Image.new("RGB", (24, 12), (grey,) * 3).save(path)
+        return dict(mode="lenticular", effect="stereo", inputs=[str(path)] * 2, parameters={"cell_mm": 0.25},
+                    placement=dict(x_mm=0, y_mm=y, width_mm=12, height_mm=6, rotation_deg=0))
+
+    bright, dim = stereo(42, 240), stereo(-42, 80)
+    builds, whites = [], []
+    build, preview = project.presets.build_object, project.preview
+
+    def record_build(*args, **kwargs):
+        builds.append((frames.fresh(), kwargs["export"]))
+        return build(*args, **kwargs)
+
+    def record_preview(*args, **kwargs):
+        result = preview(*args, **kwargs)
+        whites.append(result["own_white"])
+        return result
+
+    monkeypatch.setattr(project.presets, "build_object", record_build)
+    monkeypatch.setattr(project, "preview", record_preview)
+    monkeypatch.setattr(project, "validate", Mock(wraps=project.validate))
+    monkeypatch.setattr(viewing, "Response", Mock(wraps=viewing.Response))
+    solo = dds_worker.run(dict(job, name="solo", **bright))
+    metadata = json.loads(Path(solo["sidecar"]).read_text())
+    assert metadata["sha256"].lower() == hashlib.sha256(Path(solo["iso"]).read_bytes()).hexdigest()
+    assert all(Path(p).is_file() for p in solo["previews"].values())
+    assert (tmp_path / "solo_layout.json").is_file() and (tmp_path / "solo_cells.npz").is_file()
+
+    def unused(*args, **kwargs):
+        pytest.fail("A private mixed-disc input needs no independent layout, archive or hash")
+
+    monkeypatch.setattr(export, "write_previews", unused)
+    monkeypatch.setattr(export.DiscLayout, "save_cells", unused)
+    monkeypatch.setattr(export, "file_sha256", unused)
+    monkeypatch.setattr(project, "file_sha256", unused)
+    mixed = dds_worker.run(dict(job, name="mixed", pictures=[bright, dim]))
+    assert Path(mixed["iso"]).stat().st_size == 512 * 2048
+    assert Path(mixed["previews"]["simulated"]).is_file()
+    assert project.validate.call_count == 2
+    assert builds == [(True, True)] * 3
+    assert viewing.Response.call_count == 2
+    assert whites[0] == whites[1] and whites[1] != whites[2]
+
+
+def test_dds_linear_cells_and_variant_lookups_are_exact(views_worker, monkeypatch):
+    from dvdgrating import frames, multiview, strings, viewing
+
+    values = np.arange(256, dtype=np.uint8).reshape(16, 16)
+    rgb = np.stack([values, values.T, 255 - values], axis=2)
+    monkeypatch.setattr(frames, "_srgb8", lambda *args: rgb)
+    np.testing.assert_array_equal(frames.linear_rgb_cells("test", 16, 16), multiview.srgb_to_linear(rgb / 255.0))
+
+    variants = [strings.StringCarrier(p, np.zeros(91, dtype=np.uint8), [(p, 0.5)], ()) for p in (10., 10.4, 11.)]
+    groups = [strings.CarrierGroup(variants, (values + v) % 3, 1) for v in range(4)]
+    picture = multiview.Picture("A", (0, 42), (4, 4), [None] * 4, groups, cell_mm=0.25,
+                                levels=np.ones((4, 16, 16), dtype=np.float32))
+    multiview.DiscLayout([picture])
+    j, i = np.array([2, 5, 3, 8]), np.array([0, 3, 5, 1])
+    u = np.array([0.21, 0.35, 0.39, 0.4])
+    np.testing.assert_array_equal(viewing.stretched(groups[1], u, j, i), u * groups[1].stretch()[j, i])
+    for turns in (np.full(4, 2), np.arange(4)):
+        expected = [multiview.STRING_CODE + strings.VARIANTS * int(v) + int(groups[v].variant[y, x])
+                    for v, y, x in zip(turns, j, i)]
+        np.testing.assert_array_equal(picture.codes_for(j, i, turns), expected)
 
 
 def test_make_views_replaces_the_list_in_one_undo_step(lenticular, tmp_path, monkeypatch):

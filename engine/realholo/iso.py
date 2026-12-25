@@ -84,7 +84,7 @@ def write_iso(path, eng, frame_bytes, extra_mm=0.5, say=print, picture=None, pro
             i0, i1 = np.searchsorted(lba_f, [s0, s1])
             if i1 > i0:
                 put_frames(buf, s0, psn_off, lba_f[i0:i1], kind[i0:i1], by[i0:i1])
-            fh.write(buf.tobytes())
+            fh.write(buf)
             if progress is not None:
                 progress(s1, total)
     size = os.path.getsize(path)

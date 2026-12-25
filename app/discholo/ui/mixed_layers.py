@@ -4,7 +4,7 @@ from dataclasses import replace
 import math
 
 from PIL import Image
-from PySide6.QtCore import QPointF, QRectF, Qt, Signal
+from PySide6.QtCore import QPointF, QRectF, QSignalBlocker, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QImage, QKeySequence, QPainter, QPainterPath, QPen, QPixmap, QShortcut, QTransform
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog,
                                QFormLayout, QGroupBox, QHBoxLayout, QLabel, QListWidget, QMessageBox, QPushButton,
@@ -25,6 +25,10 @@ class MixedLayers(QGroupBox):
         self.photos = []
         self._undo, self._redo = [], []
         self._before_drag = None
+        self._render_timer = QTimer(self)
+        self._render_timer.setSingleShot(True)
+        self._render_timer.setInterval(33)
+        self._render_timer.timeout.connect(self.refresh)
         self.box = None
         self.measured = False
         self.ring = (24, 58)
@@ -78,11 +82,13 @@ class MixedLayers(QGroupBox):
         self.list.itemPressed.connect(lambda _: self.tool.setCurrentIndex(1))
         self.tool.currentIndexChanged.connect(self.select)
         self.select()
+        self.render()
 
     def _row_changed(self, row):
-        if row >= 0:
+        if row >= 0 and self.tool.currentIndex() != 1:
             self.tool.setCurrentIndex(1)
-        self.select()
+        else:
+            self.select()
 
     def browse(self):
         files, _ = QFileDialog.getOpenFileNames(self, "Add Classic photos", "",
@@ -95,7 +101,7 @@ class MixedLayers(QGroupBox):
         """bottom: put the photos under those already there (drawn first)."""
         errors = []
         before = self.snapshot()
-        at = 0
+        loaded = []
         for i, file in enumerate(files):
             try:
                 with Image.open(file) as im:
@@ -119,14 +125,15 @@ class MixedLayers(QGroupBox):
             except (OSError, ValueError, KeyError, TypeError) as e:
                 errors.append(f"{file}: {e}")
                 continue
-            index = at if bottom else len(self.photos)
-            at += 1
-            self.photos.insert(index, (str(Path(file).resolve()), img, p, h/w))
-            self.list.insertItem(index, Path(file).name)
-            self.list.setCurrentRow(index)
-            self.tool.setCurrentIndex(1)
-        if at:
-            self.select()
+            loaded.append((str(Path(file).resolve()), img, p, h/w))
+        if loaded:
+            index = 0 if bottom else len(self.photos)
+            self.photos[index:index] = loaded
+            with QSignalBlocker(self.list):
+                self.list.insertItems(index, [Path(file).name for file, *_ in loaded])
+                self.list.setCurrentRow(index + len(loaded) - 1)
+            self._row_changed(self.list.currentRow())
+            self.refresh()
             self._record(before)
         return errors
 
@@ -149,12 +156,12 @@ class MixedLayers(QGroupBox):
 
     def _load(self, photos, index):
         self.photos = list(photos)
-        self.list.blockSignals(True)
-        self.list.clear()
-        self.list.addItems([Path(file).name for file, *_ in self.photos])
-        self.list.setCurrentRow(index)
-        self.list.blockSignals(False)
+        with QSignalBlocker(self.list):
+            self.list.clear()
+            self.list.addItems([Path(file).name for file, *_ in self.photos])
+            self.list.setCurrentRow(index)
         self.select()
+        self.refresh()
 
     def history(self, undo):
         source, target = (self._undo, self._redo) if undo else (self._redo, self._undo)
@@ -175,6 +182,8 @@ class MixedLayers(QGroupBox):
         if self._before_drag is not None:
             self._record(self._before_drag)
             self._before_drag = None
+            if self._render_timer.isActive():
+                self.refresh()
 
     def _edit_photo(self, change):
         p = self.current()
@@ -190,7 +199,10 @@ class MixedLayers(QGroupBox):
         self.photos[i] = path, image, placement, ratio
         self.select()
         if before is not None:
+            self.refresh()
             self._record(before)
+        elif not self._render_timer.isActive():
+            self._render_timer.start()
 
     def _reorder(self, how):
         i = self.list.currentRow()
@@ -228,6 +240,7 @@ class MixedLayers(QGroupBox):
             pos = Placement(*ring_slot(i, count, (1, ratio), self.ring, radial), p.flip_h, p.flip_v)
             self.photos[i] = path, image, pos, ratio
         self.select()
+        self.refresh()
         self._record(before)
 
     def edit_layout(self):
@@ -296,7 +309,6 @@ class MixedLayers(QGroupBox):
                 s.setMaximum(min(120, 120 / self.photos[i][3]))
             s.setValue(value)
             s.blockSignals(False)
-        self.refresh()
 
     def edit(self, *_):
         p = self.current()
@@ -336,6 +348,7 @@ class MixedLayers(QGroupBox):
             self.render()
 
     def refresh(self, *_):
+        self._render_timer.stop()
         self.render()
         self.changed.emit()
 
@@ -360,7 +373,7 @@ class MixedLayers(QGroupBox):
             x0, x1, y0, y1 = self.box
             patch.addRect(QRectF(x0, -y1, x1-x0, y1-y0))
         q.setClipPath(ring.subtracted(patch) if self.priority.isChecked() else ring)
-        used = QPainterPath()
+        used = QPainterPath() if conflicts and not self.priority.isChecked() else None
         for _, img, p, _ in self.photos:
             q.save()
             q.translate(p.x_mm, -p.y_mm)
@@ -368,13 +381,14 @@ class MixedLayers(QGroupBox):
             q.scale(-1 if p.flip_h else 1, -1 if p.flip_v else 1)
             rect = QRectF(-p.width_mm/2, -p.height_mm/2, p.width_mm, p.height_mm)
             q.drawImage(rect, img)
-            shape = QPainterPath()
-            shape.addRect(rect)
-            tr = QTransform().translate(p.x_mm, -p.y_mm).rotate(p.rotation_deg)
-            used = used.united(tr.map(shape))
+            if used is not None:
+                shape = QPainterPath()
+                shape.addRect(rect)
+                tr = QTransform().translate(p.x_mm, -p.y_mm).rotate(p.rotation_deg)
+                used = used.united(tr.map(shape))
             q.restore()
         q.setClipPath(ring)
-        if conflicts and not self.priority.isChecked():
+        if used is not None:
             q.fillPath(used.intersected(patch), QColor(245, 45, 50, 180))
         q.setClipping(False)
         q.setPen(QPen(QColor("#5ee1ac" if self.priority.isChecked() else "#ffbd55"), .5,

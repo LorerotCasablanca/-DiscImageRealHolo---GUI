@@ -785,12 +785,13 @@ def errors(issues):
 
 
 # ---------------------------------------------------------------- build, preview, export, check
-def build(project, only=None, export=False, progress=None):
+def build(project, only=None, export=False, progress=None, *, on_picture=None):
     """Expand the presets. Returns (pictures, notes): the built multiview.Picture of every object and the
     notes for the layout file, {name: {...}}. only: indices of the objects to build (default: all).
     export: for writing the image: a 3D model's views are not read (its picture is written from the model after the
     image, holo.post; in the image it is a dark picture of the same place and carriers).
-    progress(i, fraction): how far the i-th object built (of those built) is, 0..1."""
+    progress(i, fraction): how far the i-th object built (of those built) is, 0..1.
+    on_picture(index, (picture, note)): inspect an individual picture before overlap masking."""
     pictures, notes = [], {}
     names = project.names()
     for i, k in enumerate(range(len(project.objects)) if only is None else only):
@@ -801,6 +802,11 @@ def build(project, only=None, export=False, progress=None):
             raise ProjectError(f"Object {names[k]}: {e}") from None
         except OSError as e:
             raise ProjectError(f"Couldn't read the media of object {names[k]}: {e}") from None
+        if on_picture is not None:
+            on_picture(k, (pic, note))
+            # A simulation may cache area shares; cover() can change the levels in place.
+            for p in with_partners([pic]):
+                p.__dict__.pop("_shares_kept", None)
         pictures.append(pic)
         notes[names[k]] = note
     strings.save_cache()
@@ -884,8 +890,8 @@ def preview(project, index, turn=0.0, tilt=0.0, size=240, built=None, lamp="led"
 
     Returns {"left": (size, size, 3) uint8 sRGB, "right": ..., "white": the exposure used}. built: (picture,
     note) from an earlier build of the object, to skip building it again. white: the exposure (default: the
-    object's own white at its design pose). cache: a dict kept by the caller between calls on the same built
-    picture; the viewing tables and the object's own white are remembered in it. spin: the disc first turned that many
+    object's own white at its design pose). cache: a dict for one unchanged project; viewing tables are
+    shared, but each object remembers its own white. spin: the disc first turned that many
     degrees clockwise in its own plane (any angle: the cells written for such a turn, presets.turn90_cells); the
     pictures are shown upright all the same. ring: optional (inner, outer) radii in mm; outside pixels are black."""
     from .viewing import Response, carrier_key, facing_pose, plane_turned, quarter_turned, render_grid, xyz_to_srgb8
@@ -945,7 +951,7 @@ def preview(project, index, turn=0.0, tilt=0.0, size=240, built=None, lamp="led"
         return [np.ascontiguousarray(np.rot90(s, -k)) for s in seen] if not free and k % 4 else seen
 
     nominal = None
-    white_key = ("white", size, ring)
+    white_key = ("white", index, size, ring)
     if white_key not in cache:                             # (the object's own white is that of its design pose)
         design_seen = eyes(pose, 0.0)
         nominal = None if spin else design_seen
@@ -997,7 +1003,7 @@ def output_files(out):
 
 
 def export(project, out, preset=None, progress=None, jobs=0, dry_run=False, say=None, overwrite=False, log=None,
-           views_cache=None, stage=None):
+           views_cache=None, stage=None, *, validated_issues=None, on_picture=None, intermediate=False):
     """Write the ISO (unless dry_run), <name>_layout.json and the preview pictures.
 
     say, log: progress lines for the window and for the log (export.export_layout).
@@ -1005,6 +1011,9 @@ def export(project, out, preset=None, progress=None, jobs=0, dry_run=False, say=
 
     preset: (DiscPreset, text, stale) as calibration() returns it; default: the project's. Existing files are not
     replaced unless overwrite is set (an ISO and its layout files are the record of a disc).
+    validated_issues: results of validate(project, cal, hints=False) for the same unchanged project.
+    on_picture: see build(); the worker simulates the freshly read pictures instead of rebuilding them.
+    intermediate: private mixed-disc input, without standalone layout files or fingerprints.
     Returns {"iso", "sha256", "layout", "issues", "seconds"}."""
     t0 = time.time()
     there = [p for p in output_files(out) if os.path.exists(p)]
@@ -1015,7 +1024,7 @@ def export(project, out, preset=None, progress=None, jobs=0, dry_run=False, say=
     if overwrite and not dry_run and os.path.exists(old_md):
         os.remove(old_md)
     cal, text, stale = preset if preset is not None else calibration(project)
-    issues = validate(project, cal, hints=False)
+    issues = validate(project, cal, hints=False) if validated_issues is None else validated_issues
     bad = errors(issues)
     if bad:
         raise ProjectError("The project has errors, so the ISO can't be generated: " + "; ".join(f"{i['object'] or 'Project'}: {i['message']}" for i in bad))
@@ -1053,22 +1062,24 @@ def export(project, out, preset=None, progress=None, jobs=0, dry_run=False, say=
             stage(f"Step {i + 1}/{total}: {prep[i]}", fraction)
     prep_stage(0, 0.0)
     with fresh_frames():                                   # what goes onto a disc is read from the files themselves
-        pictures, notes = build(project, export=True, progress=prep_stage)
+        pictures, notes = build(project, export=True, progress=prep_stage, on_picture=on_picture)
     prep_stage(len(prep) - 1, 0.0)
-    resolved = [project.resolved(k) for k in range(len(project.objects))]
-    extra = {"project": {"file": os.path.basename(project.path) if project.path else None, "data": project.data},
-             "materials": [{"file": os.path.relpath(p, project.base).replace("\\", "/") if _same_drive(p, project.base) else p,
-                            "sha256": file_sha256(p)} for p in project.materials()],
-             "issues": issues}
-    view_text = presets.how_to_view(resolved, notes)        # one entry per object; then the figure layers as pictures
+    extra = view_text = None
+    if not intermediate:
+        resolved = [project.resolved(k) for k in range(len(project.objects))]
+        extra = {"project": {"file": os.path.basename(project.path) if project.path else None, "data": project.data},
+                 "materials": [{"file": os.path.relpath(p, project.base).replace("\\", "/") if _same_drive(p, project.base) else p,
+                                "sha256": file_sha256(p)} for p in project.materials()],
+                 "issues": issues}
+        view_text = presets.how_to_view(resolved, notes)
     pictures, notes = flat(pictures, notes)
     # 3D models' drawn views are kept next to the project for its next export
     if views_cache is None and project.path:
         views_cache = os.path.join(os.path.dirname(os.path.abspath(project.path)), VIEWS_CACHE_DIR)
     meta = export_layout(out, pictures, notes, cal, Spiral(cal), text, stale, t0, how_to_view=view_text,
-                         extra=extra, progress=progress, jobs=jobs, dry_run=dry_run, say=say, log=log, hash_iso=True,
+                         extra=extra, progress=progress, jobs=jobs, dry_run=dry_run, say=say, log=log, hash_iso=not intermediate,
                          writing=presets.writing_of(project.data.get("writing")), views_cache=views_cache, stage=stage,
-                         layout_md=False, steps_before=prep)
+                         layout_md=False, steps_before=prep, intermediate=intermediate)
     # the objects written turn by turn after all (stripe-free writing without a graphics card), for the window to report
     tail = presets.FIGURE_NAME.format("")                  # "A·figure" is a layer of A
     skipped = sorted({name[:-len(tail)] if name.endswith(tail) else name for name, n in notes.items()

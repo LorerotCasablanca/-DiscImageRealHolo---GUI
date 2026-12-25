@@ -25,13 +25,21 @@ def engine_levels(engine, frame_bytes, seed=11):
     return levels
 
 
+class _IsoLevels:
+    def __init__(self, engine, reader, seed):
+        self.engine, self.reader, self.seed = engine, reader, seed
+
+    def selected(self, a, b, indices):
+        from .chain import levels_of_frames
+        return levels_of_frames(self.reader, self.engine.f[a:b], seed=self.seed, selected=indices)
+
+    def __call__(self, a, b):
+        return self.selected(a, b, None)
+
+
 def iso_levels(engine, reader, seed=7):
     """levels(a, b) of the engine's frames as the burner writes them from the image (full ECC chain)."""
-    from .chain import levels_of_frames
-
-    def levels(a, b):
-        return levels_of_frames(reader, engine.f[a:b], seed=seed)
-    return levels
+    return _IsoLevels(engine, reader, seed)
 
 
 def image_window(engine, margin_mm=0.6, eye_span_mm=None):
@@ -55,11 +63,12 @@ def pupil_samples(design, lit_width_mm, window_width_mm, wavelength_nm=None, saf
 
 
 def render(engine, levels, eye_dx=(0.0,), focus=(None,), wavelengths=None, weights=None, nx=640, ybin_mm=0.05,
-           turn_stride=1, window=None, n_pupil=None, say=print, chunk=20000, progress=None):
+           turn_stride=1, window=None, n_pupil=None, say=print, chunk=20000, progress=None, *, chunk_progress=None):
     """{(eye_dx, focus): image (ny, nx)} summed over the source's spectral samples. focus None: the cloud's mean
     depth. turn_stride n > 1 keeps one turn in n, drawn at random (faster, fewer turns interfere per pixel). Not
     every n-th turn: the turns are dealt out to the wires in a fixed order of 32, and a regular subset would show
-    some wires only. progress(done, total), if supplied, after every eye position and wavelength."""
+    some wires only. progress(done, total), if supplied, after every eye position and wavelength.
+    chunk_progress(fraction) reports intermediate work within long batches before the first image is ready."""
     d = engine.design
     (xr, yr) = window or image_window(engine)
     lam = wavelengths or [d.wavelength_nm]
@@ -71,24 +80,32 @@ def render(engine, levels, eye_dx=(0.0,), focus=(None,), wavelengths=None, weigh
         keep = np.random.default_rng(20250).random(int(engine.turn.max()) + 1) < 1.0 / turn_stride
         mask = keep[engine.turn]
     wts = weights or [1.0 / len(lam)] * len(lam)
+    if len(wts) != len(lam):
+        raise ValueError("Expected one weight per wavelength.")
     mean_depth = float(np.mean(engine.cloud["d"]))
     out = {}
-    done, total = 0, len(eye_dx) * len(lam)
-    for ex in eye_dx:
-        acc = {}
-        for lw, ww in zip(lam, wts):
-            U = sim.pupil_field(levels, ex, lw, frame_mask=mask, chunk=chunk)
+    views = [(ex, lw) for ex in eye_dx for lw in lam]
+    # Bound the extra complex64 fields for large patches and dense LED spectra.
+    batch = max(1, (256 << 20) // (8 * sim.ny * sim.np))
+    for start in range(0, len(views), batch):
+        group = views[start:start + batch]
+
+        def report(done, total):
+            chunk_progress((start + len(group) * done / total) / len(views))
+
+        fields = sim.pupil_fields(levels, group, frame_mask=mask, chunk=chunk,
+                                  progress=report if chunk_progress is not None else None)
+        for i, ((ex, lw), U) in enumerate(zip(group, fields), start):
+            k = i % len(lam)
             for fz in focus:
                 fd = mean_depth if fz is None else fz
-                img = sim.retina(U, xr, nx, fd, ex, lw) * ww
-                acc[fz] = acc.get(fz, 0) + img
+                img = sim.retina(U, xr, nx, fd, ex, lw) * wts[k]
+                out[ex, fz] = img if k == 0 else out[ex, fz] + img
             del U
-            done += 1
             if progress is not None:
-                progress(done, total)
-        for fz, img in acc.items():
-            out[(ex, fz)] = img
-        say(f"  eye {ex:+.0f} mm: {len(lam)} wavelength(s), {len(focus)} focus setting(s)")
+                progress(i + 1, len(views))
+            if k + 1 == len(lam):
+                say(f"  eye {ex:+.0f} mm: {len(lam)} wavelength(s), {len(focus)} focus setting(s)")
     return out, (xr, yr)
 
 
@@ -135,8 +152,9 @@ def _blur(img, sx, sy):
         r = int(3 * s) + 1
         v = np.exp(-0.5 * (np.arange(-r, r + 1) / s) ** 2)
         return v / v.sum()
-    out = np.apply_along_axis(lambda v: np.convolve(v, k(sx), "same"), 1, img)
-    return np.apply_along_axis(lambda v: np.convolve(v, k(sy), "same"), 0, out)
+    kx, ky = k(sx), k(sy)
+    out = np.apply_along_axis(lambda v: np.convolve(v, kx, "same"), 1, img)
+    return np.apply_along_axis(lambda v: np.convolve(v, ky, "same"), 0, out)
 
 
 def metrics(sim, ref):

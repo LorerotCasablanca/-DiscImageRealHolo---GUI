@@ -2,8 +2,8 @@ import xml.etree.ElementTree as ET
 
 import numpy as np
 from PIL import Image
-from PySide6.QtCore import QPoint, QPointF, QRect, Qt
-from PySide6.QtGui import QVector3D
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, Qt
+from PySide6.QtGui import QMouseEvent, QVector3D
 from PySide6.QtTest import QTest
 import pytest
 import trimesh
@@ -160,6 +160,48 @@ def test_photo_and_model_shortcuts_keep_separate_history(editor, panel_obj, tmp_
     assert not editor.models and len(editor.layers.photos) == 1
     QTest.keyClick(editor.list, Qt.Key_Y, Qt.ControlModifier)
     assert editor.list.currentRow() == 0 and len(editor.models) == 1
+
+
+def test_photo_batch_updates_texture_once_and_keeps_the_last_import_selected(editor, panel_obj, tmp_path):
+    photo = tmp_path / "photo.png"
+    Image.new("RGB", (12, 6), "red").save(photo)
+    frames = []
+    editor.photos_changed.connect(lambda: frames.append(editor.layers.ink.cacheKey()))
+    assert not editor.add_files([photo, photo, panel_obj], interactive=False)
+    assert len(frames) == 1 and editor.list.selectedItems() and not editor.layers.list.selectedItems()
+    assert not editor.add_files([panel_obj, photo, photo], interactive=False)
+    assert len(frames) == 2 and editor.layers.list.currentRow() == 3
+    assert editor.layers.list.selectedItems() and not editor.list.selectedItems()
+    assert editor.layers.history(True) and len(editor.layers.photos) == 2
+
+
+def test_model_drag_flushes_latest_pose_without_painting_a_gl_frame(editor, panel_obj, monkeypatch):
+    view = editor.view
+    if view is None:
+        pytest.skip("The 3D viewport is unavailable")
+    assert not editor.add_files([panel_obj], interactive=False)
+    monkeypatch.setattr(editor, "pick", lambda *args, **kwargs: 0)
+    sync = editor.model_moved
+    updates = []
+
+    def moved(model):
+        updates.append(model.yaw)
+        sync(model)
+
+    def mouse(kind, x):
+        pos = QPointF(x, 20)
+        buttons = Qt.NoButton if kind == QEvent.MouseButtonRelease else Qt.LeftButton
+        QApplication.sendEvent(view, QMouseEvent(kind, pos, pos, Qt.LeftButton, buttons, Qt.ControlModifier))
+
+    monkeypatch.setattr(editor, "model_moved", moved)
+    mouse(QEvent.MouseButtonPress, 20)
+    for x in range(21, 41):
+        mouse(QEvent.MouseMove, x)
+    assert editor.current().yaw == 10 and not updates
+    mouse(QEvent.MouseButtonRelease, 40)
+    assert updates == [10] and editor.yaw.value() == 10
+    editor._history(True)
+    assert editor.current().yaw == 0
 
 
 def test_scene_drag_only_edits_the_selected_layer(editor, panel_obj, tmp_path):

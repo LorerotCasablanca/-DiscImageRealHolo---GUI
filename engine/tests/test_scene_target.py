@@ -82,6 +82,8 @@ def t_profile_kernels(eng):
     worst = 0.0
     for i in rng.choice(np.flatnonzero(np.diff(eng.pstart_h) > 0), 4, replace=False):
         _, H, P = eng._field(int(i), int(i) + 1, cp.asarray(phi), cp.asarray(w))
+        _, unused, demand = eng._field(int(i), int(i) + 1, None, cp.asarray(w))
+        assert unused is None and cp.array_equal(demand, P)
         H, P = cp.asnumpy(H), cp.asnumpy(P)
         for s in rng.integers(0, 1488, 30):
             x, y, rl = bit(i, s)
@@ -131,8 +133,13 @@ def t_profile_kernels(eng):
                  d.rho_ref_mm, eng.t_mm, Vre, Vim, K2, prof=eng.g_prof, n_prof=K, out_base=p0)
     br = cp.asarray(rng.normal(size=n).astype(np.float32))
     bi = cp.asarray(rng.normal(size=n).astype(np.float32))
-    G = kernels.grad(g, b - a, eng.t_mm, eng.g_pstart[a:b + 1], eng.g_pj, eng.g_pt, 0.5 * d.row_mm, ex_lo, ex_hi,
-                     d.eye_distance_mm, d.k0, d.rho_ref_mm, br, bi, prof=eng.g_prof, n_prof=K, beta_base=p0)
+    args = (g, b - a, eng.t_mm, eng.g_pstart[a:b + 1], eng.g_pj, eng.g_pt, 0.5 * d.row_mm, ex_lo, ex_hi,
+            d.eye_distance_mm, d.k0, d.rho_ref_mm, br, bi, eng.g_prof, K, p0)
+    G = kernels.grad(*args)
+    mode = cp.arange((b - a) * 91).reshape(b - a, 91) % 3
+    masked = kernels.grad(*args, mode=mode)
+    trainable = cp.pad(cp.repeat(mode == 1, 16, axis=1), ((0, 0), (32, 0)))
+    check("SGD gradient only over trainable bytes", bool(cp.array_equal(masked, cp.where(trainable.ravel(), G, 0))))
     lhs = float((G * x.ravel().astype(cp.float32)).sum())
     rhs = float((br * Vre - bi * Vim).sum())
     scale = float(cp.sqrt((br * br + bi * bi).sum() * K2.sum()))

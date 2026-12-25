@@ -687,7 +687,8 @@ def stack_labelled(paths, labels, out):
 
 class SimProgress:
     """The simulation's progress, for the bar: patch holograms through realholo.simulate.render (simulate_eye.py's
-    stills, head movement and LED), whole-disc windows from simulate_window.py's "eye ... mm: N %" lines."""
+    stills, head movement and LED), whole-disc windows from tile progress across all eyes."""
+    ALL_EYES = re.compile(r"^\s*all eyes: (\d+) %")
     EYE = re.compile(r"^\s*eye ([+-]?\d+(?:\.\d+)?) mm: (\d+) %")
     EYE_DONE = re.compile(r"^\s*eye ([+-]?\d+(?:\.\d+)?) mm: \d+ tiles")
     EYES = re.compile(r"^image .* eyes \[(.*)\]")
@@ -719,12 +720,21 @@ class SimProgress:
 
             def step(done, n):
                 self.report((before + self.plan[k] * done / max(n, 1)) / total, f"{what}, {done} of {n}")
+
+            def chunk_step(fraction):
+                self.report((before + self.plan[k] * fraction) / total, f"{what}, {fraction:.0%}")
+
             kw.setdefault("progress", step)
+            kw.setdefault("chunk_progress", chunk_step)
             return render(engine, levels, eye_dx, *args, **kw)
         tracked.__wrapped__ = render
         return tracked
 
     def line(self, text):
+        m = self.ALL_EYES.match(text)
+        if m:
+            self.report(int(m[1]) / 100, f"all eyes, {m[1]}%")
+            return
         m = self.EYES.match(text)
         if m:
             self.eyes = max(1, len([v for v in m.group(1).split(",") if v.strip()]))

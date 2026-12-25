@@ -44,6 +44,31 @@ def frame_layout():
 
 PAYLOAD_OF, CATEGORY_OF = frame_layout()
 
+_ENCODE = r'''
+// One lane follows a frame's state machine. Each table entry is 16 signed levels.
+extern "C" __global__ void encode_frames(const unsigned char* data, const unsigned int* sync,
+        const unsigned char* land, const int* words, const int* next_state, const uint4* levels,
+        int frames, uint4* out) {
+    int f = blockIdx.x * blockDim.x + threadIdx.x;
+    if (f >= frames) return;
+    unsigned int sw = sync[f];
+    int state = 0, start = land[f];
+    for (int i = 0; i < 93; ++i) {
+        int word;
+        if (i < 2) {
+            word = i ? (sw & 65535) : (sw >> 16);
+        } else {
+            int key = 4 * data[91 * f + i - 2] + state;
+            word = words[key];
+            state = next_state[key];
+        }
+        uint4 v = levels[65536 * start + word];
+        out[93 * f + i] = v;
+        start = (v.w >> 24) == 1;
+    }
+}
+'''
+
 
 class FastEfm:
     def __init__(self, xp=np):
@@ -51,17 +76,30 @@ class FastEfm:
         self.xp = xp
         self.main_word = xp.asarray(T.main_word.astype(np.int32))
         self.main_next = xp.asarray(T.main_next.astype(np.int32) - 1)
-        words = np.arange(65536, dtype=np.uint32)
-        bits = ((words[:, None] >> np.arange(15, -1, -1, dtype=np.uint32)[None, :]) & 1).astype(np.uint8)
-        self.bits = xp.asarray(bits)
-        self.sync = T.sync                                  # [group, primary/secondary, category]
+        self.sync = xp.asarray(T.sync[0, 0])
+        if xp is np:
+            self.toggles = T.levels_from_pit
+        else:
+            levels = np.stack((T.levels_from_pit, T.levels_from_land)).astype(np.int8)
+            self.levels = xp.asarray(levels * 2 - 1)
+            self._encode = xp.RawKernel(_ENCODE, "encode_frames")
 
     def encode(self, data, category, start_land):
         """data (F, 91) uint8, category (F,) int, start_land (F,) bool -> (F, 1488) int8, +1 land, -1 pit."""
         xp = self.xp
-        data = xp.asarray(data)
+        data = xp.asarray(data, dtype=xp.uint8, order="C")
         F = data.shape[0]
-        sw = xp.asarray(self.sync[0, 0, np.asarray(category if xp is np else xp.asnumpy(xp.asarray(category)))].astype(np.int64))
+        category = xp.asarray(category, dtype=xp.int32)
+        land = xp.asarray(start_land, dtype=xp.bool_, order="C")
+        if data.shape != (F, 91) or category.shape != (F,) or land.shape != (F,):
+            raise ValueError("Expected 91 bytes, one sync category and one starting level per frame.")
+        if xp is not np:
+            out = xp.empty((F, FRAME_BITS), dtype=xp.int8)
+            if F:
+                self._encode(((F + 127) // 128,), (128,), (data, self.sync[category], land, self.main_word,
+                                                           self.main_next, self.levels, np.int32(F), out))
+            return out
+        sw = self.sync[category]
         words = xp.empty((F, 93), dtype=xp.int32)
         words[:, 0] = (sw >> 16) & 0xFFFF
         words[:, 1] = sw & 0xFFFF
@@ -71,12 +109,13 @@ class FastEfm:
             b = d[:, i]
             words[:, 2 + i] = self.main_word[b, state]
             state = self.main_next[b, state]
-        bits = self.bits[words].reshape(F, 1488)
-        tog = (xp.cumsum(bits, axis=1, dtype=xp.int32) & 1).astype(xp.int8)
-        land = xp.asarray(start_land).astype(xp.int8)[:, None]
-        # level is land (+1) where start_land xor toggles is 1
-        lv = (land ^ tog).astype(xp.int8)
-        return lv * 2 - 1
+        toggles = self.toggles[words]
+        starts = np.empty_like(words, dtype=np.uint8)
+        starts[:, 0] = land
+        starts[:, 1:] = toggles[:, :-1, -1]
+        np.bitwise_xor.accumulate(starts, axis=1, out=starts)
+        toggles ^= starts[:, :, None]
+        return toggles.reshape(F, FRAME_BITS).view(np.int8) * 2 - 1
 
 
 def check_against_engine(n=200, seed=3):
